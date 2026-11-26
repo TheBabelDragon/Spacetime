@@ -9,6 +9,16 @@
   var ALGORITHM_VERSION = "cdt2d-flat+rw-primal/0.3.0";
   var ENGINE_VERSION = "0.3.0-browser";
 
+  /** Shared limits with Python spacetime.ensemble.config */
+  var CONFIG_LIMITS = {
+    n_spatial: { min: 3, max: 64 },
+    n_time: { min: 2, max: 64 },
+    n_geometries: { min: 1, max: 500 },
+    master_seed: { min: 0, max: 4294967295 },
+    sigma_max: { min: 2, max: 500 },
+    n_starts: { min: 1, max: 256 },
+  };
+
   function geometrySeed(master, index) {
     return (master + 10007 * (index + 1)) >>> 0;
   }
@@ -30,13 +40,39 @@
     return (this.nextFloat() * n) | 0;
   };
 
+  function requireInt(name, v, lo, hi) {
+    if (typeof v !== "number" || !isFinite(v) || Math.floor(v) !== v) {
+      throw new Error(name + " must be a finite integer");
+    }
+    if (v < lo || v > hi) {
+      throw new Error(name + " must be in [" + lo + ", " + hi + "], got " + v);
+    }
+    return v;
+  }
+
   function validateConfig(cfg) {
-    if (cfg.nSpatial < 3) throw new Error("n_spatial must be ≥ 3");
-    if (cfg.nTime < 2) throw new Error("n_time must be ≥ 2");
-    if (cfg.nGeometries < 1) throw new Error("n_geometries must be ≥ 1");
-    if (cfg.sigmaMax < 2) throw new Error("sigma_max must be ≥ 2");
-    if (cfg.nStarts < 1) throw new Error("n_starts must be ≥ 1");
-    return cfg;
+    if (!cfg || typeof cfg !== "object") throw new Error("config must be an object");
+    var L = CONFIG_LIMITS;
+    var out = {
+      nSpatial: requireInt("n_spatial", Number(cfg.nSpatial), L.n_spatial.min, L.n_spatial.max),
+      nTime: requireInt("n_time", Number(cfg.nTime), L.n_time.min, L.n_time.max),
+      periodicTime: !!cfg.periodicTime,
+      nGeometries: requireInt(
+        "n_geometries",
+        Number(cfg.nGeometries),
+        L.n_geometries.min,
+        L.n_geometries.max
+      ),
+      masterSeed: requireInt(
+        "master_seed",
+        Number(cfg.masterSeed),
+        L.master_seed.min,
+        L.master_seed.max
+      ),
+      sigmaMax: requireInt("sigma_max", Number(cfg.sigmaMax), L.sigma_max.min, L.sigma_max.max),
+      nStarts: requireInt("n_starts", Number(cfg.nStarts), L.n_starts.min, L.n_starts.max),
+    };
+    return out;
   }
 
   function mean(xs) {
@@ -56,7 +92,15 @@
 
   function aggregate(seriesList) {
     var nSteps = seriesList[0] ? seriesList[0].length : 0;
-    var out = { mean: [], variance: [], std: [], stderr: [], ci95_low: [], ci95_high: [], n_valid: [] };
+    var out = {
+      mean: [],
+      variance: [],
+      std: [],
+      stderr: [],
+      ci95_low: [],
+      ci95_high: [],
+      n_valid: [],
+    };
     for (var t = 0; t < nSteps; t++) {
       var vals = [];
       for (var g = 0; g < seriesList.length; g++) {
@@ -65,15 +109,22 @@
       }
       out.n_valid.push(vals.length);
       if (!vals.length) {
-        out.mean.push(null); out.variance.push(null); out.std.push(null);
-        out.stderr.push(null); out.ci95_low.push(null); out.ci95_high.push(null);
+        out.mean.push(null);
+        out.variance.push(null);
+        out.std.push(null);
+        out.stderr.push(null);
+        out.ci95_low.push(null);
+        out.ci95_high.push(null);
         continue;
       }
       var m = mean(vals);
       out.mean.push(m);
       if (vals.length < 2) {
-        out.variance.push(null); out.std.push(null); out.stderr.push(null);
-        out.ci95_low.push(null); out.ci95_high.push(null);
+        out.variance.push(null);
+        out.std.push(null);
+        out.stderr.push(null);
+        out.ci95_low.push(null);
+        out.ci95_high.push(null);
         continue;
       }
       var varr = sampleVar(vals);
@@ -91,18 +142,36 @@
 
   function runEnsemble(cfg, onProgress, shouldCancel) {
     cfg = validateConfig(cfg);
-    var geos = [], pSeries = [], dsSeries = [], sigma = null;
+    var geos = [];
+    var pSeries = [];
+    var dsSeries = [];
+    var sigma = null;
     for (var i = 0; i < cfg.nGeometries; i++) {
       if (shouldCancel && shouldCancel()) throw new Error("cancelled");
       var seed = geometrySeed(cfg.masterSeed, i);
       var geom = SpacetimeCDT.buildFlatCDT(cfg.nSpatial, cfg.nTime, cfg.periodicTime);
       var adj = SpacetimeCDT.primalGraph(geom);
-      var diff = SpacetimeDiffusion.randomWalkReturnProbabilities(adj, cfg.sigmaMax, cfg.nStarts, seed);
+      var diff = SpacetimeDiffusion.randomWalkReturnProbabilities(
+        adj,
+        cfg.sigmaMax,
+        cfg.nStarts,
+        seed
+      );
       var ds = SpacetimeDiffusion.spectralDimension(diff.sigma, diff.P);
-      var dsVals = ds.Ds.map(function (x) { return isFinite(x) ? x : null; });
+      var dsVals = ds.Ds.map(function (x) {
+        return isFinite(x) ? x : null;
+      });
       geos.push({
-        geometry_index: i, run_index: i, seed: seed, n0: geom.n0, n2: geom.n2,
-        sigma: diff.sigma, P: diff.P, Ds_sigma: ds.sigma, Ds: dsVals, n_starts_used: diff.n_starts,
+        geometry_index: i,
+        run_index: i,
+        seed: seed,
+        n0: geom.n0,
+        n2: geom.n2,
+        sigma: diff.sigma,
+        P: diff.P,
+        Ds_sigma: ds.sigma,
+        Ds: dsVals,
+        n_starts_used: diff.n_starts,
       });
       pSeries.push(diff.P);
       dsSeries.push(dsVals);
@@ -114,10 +183,16 @@
       source: "browser",
       experiment_class: "fixed_geometry_sampling_ensemble",
       config: {
-        n_spatial: cfg.nSpatial, n_time: cfg.nTime, periodic_time: !!cfg.periodicTime,
-        n_geometries: cfg.nGeometries, master_seed: cfg.masterSeed,
-        sigma_max: cfg.sigmaMax, n_starts: cfg.nStarts, start_policy: "uniform_seeded",
-        schema_version: SCHEMA_VERSION, algorithm_version: ALGORITHM_VERSION,
+        n_spatial: cfg.nSpatial,
+        n_time: cfg.nTime,
+        periodic_time: !!cfg.periodicTime,
+        n_geometries: cfg.nGeometries,
+        master_seed: cfg.masterSeed,
+        sigma_max: cfg.sigmaMax,
+        n_starts: cfg.nStarts,
+        start_policy: "uniform_seeded",
+        schema_version: SCHEMA_VERSION,
+        algorithm_version: ALGORITHM_VERSION,
         engine_version: ENGINE_VERSION,
       },
       notes: [
@@ -136,21 +211,52 @@
     };
   }
 
+  function csvCell(v) {
+    if (v === null || v === undefined || (typeof v === "number" && !isFinite(v))) return "";
+    return String(v);
+  }
+
   function csvP(result) {
+    if (!result || !result.sigma || !result.P_ensemble) {
+      throw new Error("cannot export CSV: empty or incomplete ensemble result");
+    }
     var lines = ["sigma,P_mean,P_std,P_stderr,P_ci95_low,P_ci95_high,n_valid"];
     var a = result.P_ensemble;
     for (var i = 0; i < result.sigma.length; i++) {
-      lines.push([result.sigma[i], a.mean[i], a.std[i], a.stderr[i], a.ci95_low[i], a.ci95_high[i], a.n_valid[i]].join(","));
+      lines.push(
+        [
+          csvCell(result.sigma[i]),
+          csvCell(a.mean[i]),
+          csvCell(a.std[i]),
+          csvCell(a.stderr[i]),
+          csvCell(a.ci95_low[i]),
+          csvCell(a.ci95_high[i]),
+          csvCell(a.n_valid[i]),
+        ].join(",")
+      );
     }
     return lines.join("\n");
   }
 
   function csvDs(result) {
+    if (!result || !result.Ds_ensemble || !result.geometries || !result.geometries.length) {
+      throw new Error("cannot export CSV: empty or incomplete ensemble result");
+    }
     var lines = ["sigma,Ds_mean,Ds_std,Ds_stderr,Ds_ci95_low,Ds_ci95_high,n_valid"];
     var a = result.Ds_ensemble;
-    var dsSigma = result.geometries[0] ? result.geometries[0].Ds_sigma : [];
+    var dsSigma = result.geometries[0].Ds_sigma || [];
     for (var i = 0; i < dsSigma.length; i++) {
-      lines.push([dsSigma[i], a.mean[i], a.std[i], a.stderr[i], a.ci95_low[i], a.ci95_high[i], a.n_valid[i]].join(","));
+      lines.push(
+        [
+          csvCell(dsSigma[i]),
+          csvCell(a.mean[i]),
+          csvCell(a.std[i]),
+          csvCell(a.stderr[i]),
+          csvCell(a.ci95_low[i]),
+          csvCell(a.ci95_high[i]),
+          csvCell(a.n_valid[i]),
+        ].join(",")
+      );
     }
     return lines.join("\n");
   }
@@ -171,6 +277,7 @@
     SCHEMA_VERSION: SCHEMA_VERSION,
     ALGORITHM_VERSION: ALGORITHM_VERSION,
     ENGINE_VERSION: ENGINE_VERSION,
+    CONFIG_LIMITS: CONFIG_LIMITS,
     KNOWN_VECTORS: KNOWN_VECTORS,
     mulberry32Vector: mulberry32Vector,
     geometrySeed: geometrySeed,
