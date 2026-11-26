@@ -1,4 +1,7 @@
-"""Validated ensemble experiment configuration."""
+"""Validated ensemble experiment configuration.
+
+Limits are shared with the browser Observatory (site/js/ensemble.js CONFIG_LIMITS).
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,16 @@ SCHEMA_VERSION = "ensemble/v1"
 ALGORITHM_VERSION = "cdt2d-flat+rw-primal/0.3.0"
 ENGINE_VERSION = "0.3.0"
 
+# Shared with browser
+LIMITS = {
+    "n_spatial": (3, 64),
+    "n_time": (2, 64),
+    "n_geometries": (1, 500),
+    "master_seed": (0, 2**32 - 1),
+    "sigma_max": (2, 500),
+    "n_starts": (1, 256),
+}
+
 StartPolicy = Literal["uniform_seeded"]
 
 
@@ -18,7 +31,7 @@ class EnsembleConfig:
     """Configuration for a reproducible CDT ensemble experiment.
 
     Geometry (v0.3): flat 2D CDT cylinder/torus for (N, T, periodic_time).
-    Independent per-geometry RNG streams control diffusion start sampling.
+    Independent per-geometry RNG streams control diffusion start sampling only.
     """
 
     n_spatial: int = 4
@@ -37,23 +50,21 @@ class EnsembleConfig:
         return asdict(self)
 
 
+def _require_int(name: str, value: Any, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be a finite integer")
+    if value < lo or value > hi:
+        raise ValueError(f"{name} must be in [{lo}, {hi}], got {value}")
+    return value
+
+
 def validate_config(cfg: EnsembleConfig) -> EnsembleConfig:
-    if cfg.n_spatial < 3:
-        raise ValueError("n_spatial must be ≥ 3")
-    if cfg.n_time < 2:
-        raise ValueError("n_time must be ≥ 2")
-    if cfg.n_geometries < 1:
-        raise ValueError("n_geometries must be ≥ 1")
-    if cfg.n_geometries > 10_000:
-        raise ValueError("n_geometries exceeds hard limit 10000")
-    if cfg.sigma_max < 2:
-        raise ValueError("sigma_max must be ≥ 2")
-    if cfg.sigma_max > 10_000:
-        raise ValueError("sigma_max exceeds hard limit 10000")
-    if cfg.n_starts < 1:
-        raise ValueError("n_starts must be ≥ 1")
-    if cfg.master_seed < 0:
-        raise ValueError("master_seed must be ≥ 0")
+    _require_int("n_spatial", cfg.n_spatial, *LIMITS["n_spatial"])
+    _require_int("n_time", cfg.n_time, *LIMITS["n_time"])
+    _require_int("n_geometries", cfg.n_geometries, *LIMITS["n_geometries"])
+    _require_int("master_seed", cfg.master_seed, *LIMITS["master_seed"])
+    _require_int("sigma_max", cfg.sigma_max, *LIMITS["sigma_max"])
+    _require_int("n_starts", cfg.n_starts, *LIMITS["n_starts"])
     if cfg.start_policy not in ("uniform_seeded",):
         raise ValueError(f"unsupported start_policy: {cfg.start_policy}")
     return cfg
