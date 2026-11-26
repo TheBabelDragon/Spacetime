@@ -17,6 +17,31 @@ This is **not** an ensemble of independent triangulations.
 | Diffusion-start sampling variability | Yes |
 | Geometry-to-geometry variability | **No** |
 
+## Configuration limits (Python and browser)
+
+| Parameter | Min | Max |
+|-----------|-----|-----|
+| `n_spatial` | 3 | 64 |
+| `n_time` | 2 | 64 |
+| `n_geometries` | 1 | 500 |
+| `master_seed` | 0 | 2³²−1 |
+| `sigma_max` | 2 | 500 |
+| `n_starts` | 1 | 256 |
+
+Integer fields must be finite integers. Invalid values are rejected with an actionable error — no silent coercion.
+
+## Browser execution
+
+Ensemble runs execute in a **Web Worker** (`site/js/ensemble_worker.js`):
+
+- Progress messages update the UI without blocking the main thread.
+- Cancellation sends a cooperative cancel message, then terminates the worker.
+- Stale worker responses from a superseded run are ignored.
+- Worker creation/runtime errors are shown in the UI.
+- Controls are disabled while a run is active and restored on completion/cancel/error.
+
+Browser results are always labeled `source=browser` and must not be treated as Python-authoritative.
+
 ## RNG
 
 - Mulberry32 (32-bit)
@@ -31,7 +56,7 @@ This is **not** an ensemble of independent triangulations.
 | 1 | yes | **null** (never zero uncertainty) |
 | ≥2 | yes | calculated |
 
-CI95 method: `normal_approx_1.96_stderr` (not Student-t).
+CI95 method: `normal_approx_1.96_stderr` — a normal approximation (1.96 × standard error), **not** an exact finite-sample interval or Student-t interval.
 
 ## Reproducibility
 
@@ -42,4 +67,5 @@ Cross-platform float identity is **not** claimed unless verified.
 
 ## Non-claims
 
-No continuum limit; no independent triangulation ensemble; no dual-graph mixing.
+No continuum limit; no independent triangulation ensemble; no dual-graph mixing;
+no distributed execution; no formal scientific validation of continuum physics.
