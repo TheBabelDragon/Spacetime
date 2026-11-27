@@ -36,3 +36,4 @@ jobs:
           node --check site/js/ensemble.js
           node --check site/js/ensemble_worker.js
           node --check site/js/app.js
+          node site/js/ensemble_strict_test.js

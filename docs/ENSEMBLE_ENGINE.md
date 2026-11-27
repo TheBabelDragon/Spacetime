@@ -27,18 +27,20 @@ This is **not** an ensemble of independent triangulations.
 | `master_seed` | 0 | 2³²−1 |
 | `sigma_max` | 2 | 500 |
 | `n_starts` | 1 | 256 |
+| `periodic_time` | boolean | boolean |
 
-Integer fields must be finite integers. Invalid values are rejected with an actionable error — no silent coercion.
+Integer fields must be strict finite integers (no fractional strings, no trailing characters).
+Invalid values are rejected with an actionable error — **no silent coercion**.
 
-## Browser execution
+## Browser execution and cancellation
 
 Ensemble runs execute in a **Web Worker** (`site/js/ensemble_worker.js`):
 
 - Progress messages update the UI without blocking the main thread.
-- Cancellation sends a cooperative cancel message, then terminates the worker.
-- Stale worker responses from a superseded run are ignored.
+- **Cancellation is hard termination** (`worker.terminate()`). A cooperative cancel message is sent first as best-effort, but the authoritative stop is process termination of the worker.
+- Hard termination clears `activeRunId` so any late/stale message cannot overwrite state.
+- Controls are restored on success, error, or cancel.
 - Worker creation/runtime errors are shown in the UI.
-- Controls are disabled while a run is active and restored on completion/cancel/error.
 
 Browser results are always labeled `source=browser` and must not be treated as Python-authoritative.
 
