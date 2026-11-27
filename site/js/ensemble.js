@@ -9,7 +9,7 @@
   var ALGORITHM_VERSION = "cdt2d-flat+rw-primal/0.3.0";
   var ENGINE_VERSION = "0.3.0-browser";
 
-  /** Shared limits with Python spacetime.ensemble.config */
+  /** Shared limits with Python spacetime.ensemble.config.LIMITS */
   var CONFIG_LIMITS = {
     n_spatial: { min: 3, max: 64 },
     n_time: { min: 2, max: 64 },
@@ -40,39 +40,66 @@
     return (this.nextFloat() * n) | 0;
   };
 
-  function requireInt(name, v, lo, hi) {
-    if (typeof v !== "number" || !isFinite(v) || Math.floor(v) !== v) {
+  /**
+   * Strict integer parse: rejects empty, fractional, trailing chars, NaN, Infinity.
+   * Does not coerce via parseInt ("3.5" / "3abc" are invalid).
+   */
+  function parseStrictInt(name, raw) {
+    if (typeof raw === "number") {
+      if (!isFinite(raw) || Math.floor(raw) !== raw) {
+        throw new Error(name + " must be a finite integer");
+      }
+      return raw;
+    }
+    if (typeof raw !== "string") {
       throw new Error(name + " must be a finite integer");
     }
+    var s = raw.trim();
+    if (s === "" || !/^[+-]?\d+$/.test(s)) {
+      throw new Error(name + " must be a finite integer (got " + JSON.stringify(raw) + ")");
+    }
+    var n = Number(s);
+    if (!isFinite(n) || Math.floor(n) !== n) {
+      throw new Error(name + " must be a finite integer");
+    }
+    return n;
+  }
+
+  function requireIntInRange(name, raw, lo, hi) {
+    var v = parseStrictInt(name, raw);
     if (v < lo || v > hi) {
       throw new Error(name + " must be in [" + lo + ", " + hi + "], got " + v);
     }
     return v;
   }
 
+  function requireBool(name, raw) {
+    if (typeof raw === "boolean") return raw;
+    throw new Error(name + " must be a boolean");
+  }
+
   function validateConfig(cfg) {
     if (!cfg || typeof cfg !== "object") throw new Error("config must be an object");
     var L = CONFIG_LIMITS;
-    var out = {
-      nSpatial: requireInt("n_spatial", Number(cfg.nSpatial), L.n_spatial.min, L.n_spatial.max),
-      nTime: requireInt("n_time", Number(cfg.nTime), L.n_time.min, L.n_time.max),
-      periodicTime: !!cfg.periodicTime,
-      nGeometries: requireInt(
+    return {
+      nSpatial: requireIntInRange("n_spatial", cfg.nSpatial, L.n_spatial.min, L.n_spatial.max),
+      nTime: requireIntInRange("n_time", cfg.nTime, L.n_time.min, L.n_time.max),
+      periodicTime: requireBool("periodic_time", cfg.periodicTime),
+      nGeometries: requireIntInRange(
         "n_geometries",
-        Number(cfg.nGeometries),
+        cfg.nGeometries,
         L.n_geometries.min,
         L.n_geometries.max
       ),
-      masterSeed: requireInt(
+      masterSeed: requireIntInRange(
         "master_seed",
-        Number(cfg.masterSeed),
+        cfg.masterSeed,
         L.master_seed.min,
         L.master_seed.max
       ),
-      sigmaMax: requireInt("sigma_max", Number(cfg.sigmaMax), L.sigma_max.min, L.sigma_max.max),
-      nStarts: requireInt("n_starts", Number(cfg.nStarts), L.n_starts.min, L.n_starts.max),
+      sigmaMax: requireIntInRange("sigma_max", cfg.sigmaMax, L.sigma_max.min, L.sigma_max.max),
+      nStarts: requireIntInRange("n_starts", cfg.nStarts, L.n_starts.min, L.n_starts.max),
     };
-    return out;
   }
 
   function mean(xs) {
@@ -279,6 +306,7 @@
     ENGINE_VERSION: ENGINE_VERSION,
     CONFIG_LIMITS: CONFIG_LIMITS,
     KNOWN_VECTORS: KNOWN_VECTORS,
+    parseStrictInt: parseStrictInt,
     mulberry32Vector: mulberry32Vector,
     geometrySeed: geometrySeed,
     runEnsemble: runEnsemble,
