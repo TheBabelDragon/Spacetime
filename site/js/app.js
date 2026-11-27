@@ -18,7 +18,6 @@
     var eng = (window.SpacetimeEnsemble && SpacetimeEnsemble.ENGINE_VERSION) || "n/a";
     var schema =
       (window.SpacetimeEnsemble && SpacetimeEnsemble.SCHEMA_VERSION) || b.schema || "n/a";
-    // Only report git SHA when the build injects it — never invent one
     var sha = b.git_sha ? " · " + b.git_sha : "";
     el.textContent =
       "UI " + (b.ui || "0.3.0") + " · py 0.3.0 · " + eng + " · " + schema + sha;
@@ -33,7 +32,12 @@
     if (cancel) cancel.disabled = enabled;
   }
 
-  function terminateWorker() {
+  /**
+   * Cancellation uses hard worker.terminate().
+   * Cooperative cancel messages are best-effort only; termination is authoritative.
+   * Clears activeRunId so any in-flight message is ignored as stale.
+   */
+  function terminateWorker(statusText) {
     if (state.worker) {
       try {
         state.worker.terminate();
@@ -42,19 +46,20 @@
     }
     state.activeRunId = null;
     setEnsembleControlsEnabled(true);
+    if (statusText && $("ensMeta")) $("ensMeta").textContent = statusText;
   }
 
   function readParams() {
     return {
-      nSpatial: Math.max(3, parseInt($("nSpatial").value, 10) || 6),
-      nTime: Math.max(2, parseInt($("nTime").value, 10) || 4),
-      periodicTime: $("periodicTime").checked,
+      nSpatial: SpacetimeEnsemble.parseStrictInt("n_spatial", $("nSpatial").value),
+      nTime: SpacetimeEnsemble.parseStrictInt("n_time", $("nTime").value),
+      periodicTime: !!$("periodicTime").checked,
     };
   }
 
   function buildGeometry() {
-    const p = readParams();
     try {
+      const p = readParams();
       state.geom = SpacetimeCDT.buildFlatCDT(p.nSpatial, p.nTime, p.periodicTime);
       state.manifest = SpacetimeCDT.toManifest(state.geom, {
         note: "Browser-side flat CDT construction",
@@ -98,18 +103,22 @@
   function runDiffusion() {
     if (!state.geom) buildGeometry();
     if (!state.geom) return;
-    const sigmaMax = Math.max(2, parseInt($("sigmaMax").value, 10) || 40);
-    const nStarts = Math.max(1, parseInt($("nStarts").value, 10) || 32);
-    const seed = parseInt($("diffSeed").value, 10) || 0;
-    const adj = SpacetimeCDT.primalGraph(state.geom);
-    state.diffusion = SpacetimeDiffusion.randomWalkReturnProbabilities(
-      adj,
-      sigmaMax,
-      nStarts,
-      seed
-    );
-    SpacetimeDiffusion.drawSpectral($("spectralCanvas"), state.diffusion);
-    $("spectralMeta").textContent = "source: browser · primal · σ_max=" + sigmaMax;
+    try {
+      const sigmaMax = SpacetimeEnsemble.parseStrictInt("sigma_max", $("sigmaMax").value);
+      const nStarts = SpacetimeEnsemble.parseStrictInt("n_starts", $("nStarts").value);
+      const seed = SpacetimeEnsemble.parseStrictInt("diff_seed", $("diffSeed").value);
+      const adj = SpacetimeCDT.primalGraph(state.geom);
+      state.diffusion = SpacetimeDiffusion.randomWalkReturnProbabilities(
+        adj,
+        sigmaMax,
+        nStarts,
+        seed
+      );
+      SpacetimeDiffusion.drawSpectral($("spectralCanvas"), state.diffusion);
+      $("spectralMeta").textContent = "source: browser · primal · σ_max=" + sigmaMax;
+    } catch (err) {
+      $("spectralMeta").textContent = "Error: " + err.message;
+    }
   }
 
   function renderManifest() {
@@ -137,22 +146,28 @@
     reader.onload = function () {
       try {
         const data = JSON.parse(reader.result);
-        if (data.source === "browser") {
-          $("manifestView").textContent =
-            JSON.stringify(data, null, 2) +
-            "\n\n/* WARNING: browser preview — not authoritative Python */";
+        if (!data || typeof data !== "object") {
+          throw new Error("manifest root must be an object");
         }
-        if (data.config && data.config.n_spatial) {
-          $("nSpatial").value = data.config.n_spatial;
-          $("nTime").value = data.config.n_time;
-          $("periodicTime").checked = !!data.config.periodic_time;
-          state.geom = SpacetimeCDT.buildFlatCDT(
-            data.config.n_spatial,
-            data.config.n_time,
-            !!data.config.periodic_time
-          );
+        if (data.config && data.config.n_spatial != null) {
+          // Re-validate geometry parameters before mutating state
+          var cfg = SpacetimeEnsemble.validateConfig({
+            nSpatial: data.config.n_spatial,
+            nTime: data.config.n_time,
+            periodicTime: !!data.config.periodic_time,
+            nGeometries: data.config.n_geometries != null ? data.config.n_geometries : 1,
+            masterSeed: data.config.master_seed != null ? data.config.master_seed : 0,
+            sigmaMax: data.config.sigma_max != null ? data.config.sigma_max : 2,
+            nStarts: data.config.n_starts != null ? data.config.n_starts : 1,
+          });
+          $("nSpatial").value = String(cfg.nSpatial);
+          $("nTime").value = String(cfg.nTime);
+          $("periodicTime").checked = cfg.periodicTime;
+          state.geom = SpacetimeCDT.buildFlatCDT(cfg.nSpatial, cfg.nTime, cfg.periodicTime);
           state.manifest = data;
-          if (data.experiment_class) state.ensemble = data;
+          if (data.experiment_class === "fixed_geometry_sampling_ensemble") {
+            state.ensemble = data;
+          }
           renderGeometry();
           updateGeomMeta();
           renderManifest();
@@ -160,6 +175,11 @@
         } else {
           state.manifest = data;
           renderManifest();
+        }
+        if (data.source === "browser") {
+          $("manifestView").textContent =
+            JSON.stringify(data, null, 2) +
+            "\n\n/* WARNING: browser preview — not authoritative Python */";
         }
       } catch (e) {
         $("manifestView").textContent = "Import error: " + e.message;
@@ -281,21 +301,14 @@
   }
 
   function readEnsembleConfig() {
-    // Strict integer parse — validateConfig enforces bounds
-    var nSpatial = parseInt($("nSpatial").value, 10);
-    var nTime = parseInt($("nTime").value, 10);
-    var nGeometries = parseInt($("ensNGeom").value, 10);
-    var masterSeed = parseInt($("ensSeed").value, 10);
-    var sigmaMax = parseInt($("ensSigma").value, 10);
-    var nStarts = parseInt($("ensStarts").value, 10);
     return SpacetimeEnsemble.validateConfig({
-      nSpatial: nSpatial,
-      nTime: nTime,
-      periodicTime: $("periodicTime").checked,
-      nGeometries: nGeometries,
-      masterSeed: isNaN(masterSeed) ? 0 : masterSeed,
-      sigmaMax: sigmaMax,
-      nStarts: nStarts,
+      nSpatial: $("nSpatial").value,
+      nTime: $("nTime").value,
+      periodicTime: !!$("periodicTime").checked,
+      nGeometries: $("ensNGeom").value,
+      masterSeed: $("ensSeed").value,
+      sigmaMax: $("ensSigma").value,
+      nStarts: $("ensStarts").value,
     });
   }
 
@@ -308,7 +321,7 @@
       return;
     }
 
-    // Terminate any previous worker so stale results cannot apply
+    // Hard-stop any prior worker; clear active id so stale messages are ignored
     terminateWorker();
     state.runSeq += 1;
     var runId = "run-" + state.runSeq;
@@ -329,8 +342,7 @@
 
     state.worker.onmessage = function (ev) {
       var msg = ev.data || {};
-      // Ignore stale responses from a superseded run
-      if (msg.runId !== state.activeRunId) return;
+      if (msg.runId !== state.activeRunId) return; // stale
 
       if (msg.type === "progress") {
         $("ensMeta").textContent =
@@ -356,21 +368,19 @@
         return;
       }
       if (msg.type === "cancelled") {
-        $("ensMeta").textContent = "Cancelled.";
-        terminateWorker();
+        terminateWorker("Cancelled.");
         return;
       }
       if (msg.type === "error") {
-        $("ensMeta").textContent = "Error: " + msg.message;
-        terminateWorker();
+        terminateWorker("Error: " + msg.message);
       }
     };
 
     state.worker.onerror = function (err) {
       if (state.activeRunId !== runId) return;
-      $("ensMeta").textContent =
-        "Worker error: " + (err && err.message ? err.message : "unknown");
-      terminateWorker();
+      terminateWorker(
+        "Worker error: " + (err && err.message ? err.message : "unknown")
+      );
     };
 
     state.worker.postMessage({ type: "run", runId: runId, config: cfg });
@@ -378,14 +388,11 @@
 
   function cancelEnsemble() {
     if (!state.worker || !state.activeRunId) return;
+    // Authoritative cancellation: hard terminate (cooperative message is best-effort)
     try {
       state.worker.postMessage({ type: "cancel", runId: state.activeRunId });
     } catch (e) {}
-    // Hard stop after cooperative cancel request
-    setTimeout(function () {
-      if (state.worker) terminateWorker();
-    }, 50);
-    $("ensMeta").textContent = "Cancelling…";
+    terminateWorker("Cancelled (worker terminated).");
   }
 
   $("btnBuild").addEventListener("click", buildGeometry);
@@ -405,8 +412,8 @@
     if (e.target.files && e.target.files[0]) importJSON(e.target.files[0]);
   });
   $("btnLoadSample").addEventListener("click", function () {
-    $("nSpatial").value = 5;
-    $("nTime").value = 3;
+    $("nSpatial").value = "5";
+    $("nTime").value = "3";
     buildGeometry();
   });
   ["showSpacelike", "showTimelike", "showTriangles", "showLabels"].forEach(function (id) {

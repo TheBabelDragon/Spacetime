@@ -13,7 +13,6 @@ SCHEMA_VERSION = "ensemble/v1"
 ALGORITHM_VERSION = "cdt2d-flat+rw-primal/0.3.0"
 ENGINE_VERSION = "0.3.0"
 
-# Shared with browser
 LIMITS = {
     "n_spatial": (3, 64),
     "n_time": (2, 64),
@@ -65,6 +64,8 @@ def validate_config(cfg: EnsembleConfig) -> EnsembleConfig:
     _require_int("master_seed", cfg.master_seed, *LIMITS["master_seed"])
     _require_int("sigma_max", cfg.sigma_max, *LIMITS["sigma_max"])
     _require_int("n_starts", cfg.n_starts, *LIMITS["n_starts"])
+    if not isinstance(cfg.periodic_time, bool):
+        raise ValueError("periodic_time must be a boolean")
     if cfg.start_policy not in ("uniform_seeded",):
         raise ValueError(f"unsupported start_policy: {cfg.start_policy}")
     return cfg
