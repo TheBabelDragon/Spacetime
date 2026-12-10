@@ -34,15 +34,24 @@ Biased autocovariance with consistent `1/n` normalization for every lag:
 
 Truncation is **initial-positive**: stop at the first non-positive lag or lag > ⌊n/4⌋. This is **not** the full Geyer initial convex sequence estimator.
 
-Reliability requires `n ≥ 8`, positive γ̂(0), and finite τ_int ≥ 1. A finite number alone is not marked reliable.
+**Computable vs reliable.** A finite `τ_int` may be *computable* (positive γ̂(0), finite arithmetic) while still *unreliable* as a statistical summary. Reliability requires all of:
+
+- `n ≥ MIN_RELIABLE_N` (currently 8)
+- positive finite γ̂(0)
+- finite `τ_int ≥ 1`
+- `n / τ_int ≥ MIN_N_OVER_TAU` (currently 4.0)
+
+When the chain is too short relative to its estimated autocorrelation time the result is returned with `reliable=False`, `computable=True`, and `reason="low_information_relative_to_iact"`. The field `n_over_tau` reports the ratio. **Having eight or more observations alone never marks an estimate reliable.**
 
 ### ESS
 
-`ESS = n_retained / τ_int` when IACT is reliable; capped at `n_retained`.
+`ESS = n_retained / τ_int` when IACT is reliable; capped at `n_retained`. Unreliable IACT implies unreliable ESS with the same reason.
 
 ### Split-chain R-hat
 
-**Classical** split R-hat (not rank-normalized). Stuck identical constant chains return `reliable=False` with reason `all_chains_constant_identical` — R-hat is **not** reported as 1.0 as evidence of convergence.
+**Classical** split R-hat (not rank-normalized). The reported value is the **raw estimator** `√(var̂ / W)`. It is **not** conventionally floored or bounded at 1.0. Values slightly below 1 can occur from finite-sample noise when chains are well mixed; they are not forced to 1.
+
+Stuck identical constant chains return `reliable=False` with reason `all_chains_constant_identical` — R-hat is **not** reported as 1.0 as evidence of convergence. Metadata includes `bounded_at_one: false`.
 
 ## Experiment accounting
 
@@ -60,8 +69,10 @@ Each chain records `n_steps` **states** (1 initial geometry + `n_steps − 1` MH
 |---------|------------------|
 | Sampling activity | Statistical mixing |
 | Finite IACT / ESS | Independence of retained samples |
-| R-hat near 1 | Proof of equilibrium |
-| Stable visual trace | Continuum limit |
+| Computable τ_int | Reliable τ_int |
+| `n ≥ 8` | Sufficient information (`n/τ_int ≥ 4`) |
+| R-hat near 1 (or slightly below) | Proof of equilibrium |
+| Stable visual trace / overlapping traces | Continuum limit or convergence |
 | Changing crossed-plaquette fraction | Physical convergence |
 
 ## Non-claims
@@ -70,3 +81,4 @@ Each chain records `n_steps` **states** (1 initial geometry + `n_steps − 1` MH
 - No continuum-limit claim.
 - No claim that distinct iso-classes are independent draws.
 - Browser Observatory is display-only; Python is authoritative.
+- Visual overlap of multi-chain traces does not prove convergence.
