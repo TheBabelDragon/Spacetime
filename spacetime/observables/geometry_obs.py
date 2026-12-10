@@ -165,3 +165,39 @@ def summarize_observable_traces(
 
 def count_distinct_classes(iso_signatures: Sequence[str]) -> int:
     return len(set(iso_signatures))
+
+
+# ---------------------------------------------------------------------------
+# Dimension-aware / complex-level observables (v0.6)
+# These operate on SimplicialComplex and do not change the 2D CDT suite above.
+# ---------------------------------------------------------------------------
+
+from spacetime.geometry.complex import SimplicialComplex
+from spacetime.observables.combinatorics import simplex_counts, euler_characteristic
+
+
+def measure_complex_geometry(complex_: SimplicialComplex) -> Dict[str, Any]:
+    """Dimension-aware combinatorial summary of any simplicial complex.
+
+    Preserves compatibility with v0.5 statistical consumers: numeric fields
+    that existed for 2D (vertex_count, triangle_count) keep the same names
+    when dimension == 2; additional dimension metadata is always present.
+    """
+    counts = simplex_counts(complex_)
+    result: Dict[str, Any] = {
+        "schema_version": "complex-geometry-observables/v1",
+        "dimension": complex_.dimension,
+        "vertex_count": counts.get(0, 0),
+        "simplex_counts": {str(k): v for k, v in sorted(counts.items())},
+        "n_top_simplices": complex_.n_top_simplices(),
+        "euler_characteristic": euler_characteristic(complex_),
+        "connected": complex_.is_connected(),
+        "n_components": len(complex_.connected_components()),
+    }
+    if complex_.dimension == 2:
+        result["triangle_count"] = counts.get(2, 0)
+    if complex_.dimension >= 1:
+        result["edge_count"] = counts.get(1, 0)
+    if complex_.dimension >= 3:
+        result["tetrahedron_count"] = counts.get(3, 0)
+    return result

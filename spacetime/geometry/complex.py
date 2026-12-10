@@ -179,6 +179,7 @@ class SimplicialComplex:
             key=lambda d: (d["vertices"], d["orientation"]),
         )
         return {
+            "schema_version": "simplicial-complex/v1",
             "dimension": self.dimension,
             "vertices": sorted(self._vertices),
             "top_simplices": tops,
@@ -188,20 +189,111 @@ class SimplicialComplex:
         return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
 
     @classmethod
-    def from_dict(cls, data: dict) -> SimplicialComplex:
-        dim = int(data["dimension"])
+    def from_dict(cls, data: dict, *, strict: bool = True) -> "SimplicialComplex":
+        if not isinstance(data, dict):
+            raise ValueError("complex payload must be a dict")
+        schema = data.get("schema_version")
+        if strict:
+            if schema != "simplicial-complex/v1":
+                raise ValueError(
+                    f"expected schema_version 'simplicial-complex/v1', got {schema!r}"
+                )
+        elif schema is not None and schema != "simplicial-complex/v1":
+            raise ValueError(f"unsupported complex schema {schema!r}")
+
+        if "dimension" not in data:
+            raise ValueError("complex payload missing 'dimension'")
+        dim_raw = data["dimension"]
+        if strict and (isinstance(dim_raw, bool) or not isinstance(dim_raw, int)):
+            raise ValueError(f"invalid dimension: {dim_raw!r}")
+        try:
+            dim = int(dim_raw) if not isinstance(dim_raw, int) or isinstance(dim_raw, bool) else dim_raw
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid dimension: {dim_raw!r}") from exc
+        if isinstance(dim_raw, bool):
+            raise ValueError(f"invalid dimension: {dim_raw!r}")
+        if dim < 0:
+            raise ValueError(f"dimension must be ≥ 0, got {dim}")
+
         c = cls(dimension=dim)
-        for v in data.get("vertices", []):
-            c.add_vertex(int(v))
-        for entry in data.get("top_simplices", []):
-            c.add_simplex(entry["vertices"], entry.get("orientation", 1))
+
+        raw_verts = data.get("vertices", [])
+        if not isinstance(raw_verts, list):
+            raise ValueError("vertices must be a list")
+        seen: set = set()
+        for v in raw_verts:
+            if strict and (isinstance(v, bool) or not isinstance(v, int)):
+                raise ValueError(f"invalid vertex id: {v!r}")
+            try:
+                vid = int(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid vertex id: {v!r}") from exc
+            if isinstance(v, bool):
+                raise ValueError(f"invalid vertex id: {v!r}")
+            if vid < 0:
+                raise ValueError(f"vertex id must be non-negative, got {vid}")
+            if vid in seen:
+                raise ValueError(f"duplicate vertex id in vertices list: {vid}")
+            seen.add(vid)
+            c.add_vertex(vid)
+
+        raw_tops = data.get("top_simplices", [])
+        if not isinstance(raw_tops, list):
+            raise ValueError("top_simplices must be a list")
+        known = set(c._vertices)
+        for entry in raw_tops:
+            if not isinstance(entry, dict):
+                raise ValueError(f"top simplex entry must be a dict, got {type(entry)}")
+            verts = entry.get("vertices")
+            if not isinstance(verts, (list, tuple)):
+                raise ValueError(f"simplex vertices must be a sequence, got {verts!r}")
+            verts_list = []
+            for x in verts:
+                if strict and (isinstance(x, bool) or not isinstance(x, int)):
+                    raise ValueError(f"invalid simplex vertex: {x!r}")
+                try:
+                    verts_list.append(int(x))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"invalid simplex vertices: {verts!r}") from exc
+                if isinstance(x, bool):
+                    raise ValueError(f"invalid simplex vertex: {x!r}")
+            verts_t = tuple(verts_list)
+            if len(set(verts_t)) != len(verts_t):
+                raise ValueError(f"duplicate vertices in simplex: {verts_t}")
+            sdim = len(verts_t) - 1
+            if sdim != dim:
+                raise ValueError(
+                    f"top simplex dimension {sdim} does not match complex dimension {dim}: {verts_t}"
+                )
+            orient = entry.get("orientation", 1)
+            if strict and (isinstance(orient, bool) or not isinstance(orient, int)):
+                raise ValueError(f"invalid orientation: {orient!r}")
+            try:
+                orient_i = int(orient)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid orientation: {orient!r}") from exc
+            if isinstance(orient, bool):
+                raise ValueError(f"invalid orientation: {orient!r}")
+            if orient_i not in (1, -1):
+                raise ValueError(f"orientation must be ±1, got {orient_i}")
+            missing = [v for v in verts_t if v not in known]
+            if missing:
+                if strict:
+                    raise ValueError(
+                        f"simplex vertices not in serialized vertex set: {missing}"
+                    )
+                for v in missing:
+                    c.add_vertex(v)
+                    known.add(v)
+            c.add_simplex(verts_t, orient_i, allow_lower=False)
+            known.update(verts_t)
         return c
 
     @classmethod
-    def from_json(cls, text: str) -> SimplicialComplex:
-        return cls.from_dict(json.loads(text))
+    def from_json(cls, text: str, *, strict: bool = True) -> "SimplicialComplex":
+        return cls.from_dict(json.loads(text), strict=strict)
 
-    def copy(self) -> SimplicialComplex:
+    def copy(self) -> "SimplicialComplex":
         return SimplicialComplex.from_dict(self.to_dict())
 
     def __repr__(self) -> str:
