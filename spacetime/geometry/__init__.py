@@ -28,6 +28,8 @@ from spacetime.geometry.causal import (
     EdgeKind,
     validate_causal,
     causal_from_cdt2d,
+    is_cdt2d_admissible_triangle,
+    CAUSAL_SCHEMA_VERSION,
 )
 
 __all__ = [
@@ -43,4 +45,6 @@ __all__ = [
     "EdgeKind",
     "validate_causal",
     "causal_from_cdt2d",
+    "is_cdt2d_admissible_triangle",
+    "CAUSAL_SCHEMA_VERSION",
 ]
