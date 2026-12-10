@@ -2,84 +2,67 @@
 
 Authoritative path: **Python** (`spacetime.ensemble.independent`, `spacetime.samplers.geometry_moves`).
 
-Browser Observatory may display results derived from the Python engine or
-mirror algorithms for interactive previews; do not mix sources in a
-published claim.
-
 ## Experiment classes
 
 | Class | Geometry | Variability |
 |-------|----------|-------------|
 | `fixed_geometry_sampling_ensemble` (v0.3) | Identical flat cylinder/torus | Diffusion start-vertex sampling only |
-| `independent_geometry_ensemble` (v0.4) | Markov-evolved triangulations | Connectivity may differ across geometries |
+| `independent_geometry_ensemble` (v0.4) | Band-flip Markov evolution | Connectivity may differ by **isomorphism class** |
 
-## Markov moves
+## Geometry-generating move
 
-Two validity-preserving moves are defined:
+Only the **band-local (2,2) edge flip** is used to generate geometry:
 
-1. **Spatial shear** — cyclically offset the spatial labels of one time
-   slice and rebuild incident triangles. Changes global connectivity
-   relative to the flat cylinder while preserving foliation and S¹
-   spatial topology.
+- Within a time-gap, rewire a spatial plaquette between flat and crossed diagonal pairings when both remain valid CDT triangles of type (1,2)/(2,1).
+- Preserves causal foliation, spatial S¹ topology, triangle count N₂, and CDT validation.
 
-2. **Band-local (2,2) flip** — rewire the two triangles of a space-time
-   plaquette between the flat and crossed diagonal pairings when both
-   pairings are valid CDT triangles of type (1,2) or (2,1).
+### Spatial shear is not a geometry-generating move
 
-Invalid proposals (failing `validate_cdt2d`) are rejected and counted
-separately.
+Cyclically relabeling vertices within a single time slice is retained only as a diagnostic. It is **not** proposed by `IndependentGeometrySampler`. Diversity claims use isomorphism classes from the band-flip orbit, not label fingerprints.
 
-### Proposal probabilities and detailed balance
+## Proposal probabilities and Metropolis–Hastings
 
-- At each step, with probability `shear_probability` propose a spatial shear;
-  otherwise propose a band flip.
-- **Shear:** pick slice `t` uniformly and nonzero shift `s` uniformly in
-  `{1,...,N-1}`. The reverse is `(t, N-s mod N)` with equal probability, so
-  `q(g→g') = q(g'→g)`.
-- **Band flip:** pick a legal plaquette uniformly. The flip is an involution
-  on that plaquette, so `q` is symmetric.
-- With symmetric `q`, Metropolis–Hastings reduces to acceptance probability
-  `min(1, exp(-ΔS))` under the 2D Regge action (Hastings ratio = 1).
-- **No claim** is made that a finite number of sweeps has equilibrated the
-  chain, nor that successive samples are statistically independent without
-  autocorrelation or effective-sample-size diagnostics.
+Let L(g) be the set of legal flip addresses at configuration g.
 
-Move statistics record `attempted`, `accepted`, `rejected`, and `invalid`.
+1. If L(g) is empty, the proposal is invalid (counted, rejected).
+2. Otherwise pick a ∈ L(g) uniformly and set g' = flip(g, a).
 
-## Observables
+Then q(g→g') = 1/|L(g)|. The reverse uses the same address (involution), so q(g'→g) = 1/|L(g')|.
 
-- Spectral dimension from primal-graph random-walk return probabilities
-  (identical estimator to v0.3).
-- Per-geometry measurements and ensemble aggregates (mean, variance,
-  stderr, CI95 under normal approximation when `n_valid ≥ 2`).
-- Geometry fingerprints: SHA-256 of canonical triangulation JSON.
-- Distinction between geometry-to-geometry variation and diffusion-start
-  variation is explicit in the experiment class and notes.
+Acceptance:
+
+α = min(1, exp(-(S(g')-S(g))) · |L(g)| / |L(g')|).
+
+### Action
+
+Implemented action is `regge_action_2d`:
+
+S = κ₀ χ + κ₂ N₂
+
+with default ActionParameters (κ₀=0, κ₂=1). Band flips preserve N₂ and topology, so ΔS=0 by default and α = min(1, |L(g)|/|L(g')|).
+
+## Isomorphism signature scope
+
+`iso_signature` canonicalizes each time-gap band by cyclic spatial rotation of its flat/crossed plaquette code, and (if periodic in time) the sequence of bands. It is the correct diversity measure for geometries in the **band-flip orbit** of the flat cylinder/torus.
+
+## Diversity metrics
+
+| Metric | Meaning |
+|--------|---------|
+| `distinct_fingerprints` | Label-dependent serialization hashes (may count gauge copies) |
+| `distinct_iso_classes` | Distinct `iso_signature` values (combinatorial / connectivity) |
+
+Claims about “distinct geometries” refer to **isomorphism classes**, not raw fingerprints.
 
 ## Reproducibility
 
-- Deterministic seeded execution (`master_seed` → per-geometry seeds via
-  the same Mulberry32 derivation as v0.3).
-- Canonical payload + SHA-256 fingerprint for the full ensemble result.
-- Geometry-level fingerprints for individual triangulations.
-- JSON export via `IndependentEnsembleResult.to_dict()`.
-
-## Configuration limits
-
-Shared numeric bounds with the fixed-geometry ensemble for
-`n_spatial`, `n_time`, `n_geometries`, `master_seed`, `sigma_max`,
-`n_starts`. Additional:
-
-| Parameter | Range |
-|-----------|-------|
-| `n_sweeps` | 0 … 10 000 |
-| `shear_probability` | [0, 1] |
+- Deterministic seeds (`master_seed` → per-geometry Mulberry32 streams, same derivation as v0.3).
+- Canonical ensemble payload + SHA-256 fingerprint.
+- Per-geometry label fingerprint and iso-signature.
 
 ## Non-claims
 
 - No continuum-limit statement.
-- No claim that independent samples are statistically independent without
-  diagnostics.
-- No replacement of the Python engine by browser-only calculations for
-  published results.
-- No quantum-circuit implementation in this milestone.
+- No equilibrium claim; no statistical independence without autocorrelation / ESS diagnostics.
+- Label diversity is not combinatorial diversity.
+- Python remains the authoritative engine for published claims.
