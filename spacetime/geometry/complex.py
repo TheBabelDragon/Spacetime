@@ -1,1 +1,265 @@
-"""Dimension-independent simplicial complex.\n\nStores oriented top-dimensional simplices and derives lower-dimensional\nfaces via the boundary operator. Does **not** assume the complex is a\nmanifold; structural validity and manifold validity are separate checks.\n"""\n\nfrom __future__ import annotations\n\nimport json\nfrom collections import defaultdict\nfrom dataclasses import dataclass, field\nfrom typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple\n\nfrom spacetime.geometry.simplex import OrientedSimplex, VertexId\nfrom spacetime.geometry.boundary import boundary, boundary_square_is_zero\n\n\n@dataclass\nclass SimplicialComplex:\n    \"\"\"Finite abstract simplicial complex with oriented top simplices.\n\n    Parameters\n    ----------\n    dimension :\n        Maximum dimension of simplices that will be added as *top* simplices.\n        Lower-dimensional faces are derived automatically.\n    \"\"\"\n\n    dimension: int\n    _top: Dict[Tuple[VertexId, ...], OrientedSimplex] = field(default_factory=dict)\n    _vertices: Set[VertexId] = field(default_factory=set)\n    _next_vertex_id: int = 0\n\n    def __post_init__(self) -> None:\n        if self.dimension < 0:\n            raise ValueError(\"dimension must be ≥ 0\")\n\n    def add_vertex(self, vid: Optional[VertexId] = None) -> VertexId:\n        if vid is None:\n            while self._next_vertex_id in self._vertices:\n                self._next_vertex_id += 1\n            vid = self._next_vertex_id\n            self._next_vertex_id += 1\n        if vid < 0:\n            raise ValueError(f\"vertex id must be non-negative, got {vid}\")\n        self._vertices.add(vid)\n        if vid >= self._next_vertex_id:\n            self._next_vertex_id = vid + 1\n        return vid\n\n    def add_vertices(self, n: int) -> List[VertexId]:\n        return [self.add_vertex() for _ in range(n)]\n\n    @property\n    def vertices(self) -> Set[VertexId]:\n        return set(self._vertices)\n\n    def n_vertices(self) -> int:\n        return len(self._vertices)\n\n    def add_simplex(\n        self,\n        vertices: Sequence[VertexId],\n        orientation: int = 1,\n        *,\n        allow_lower: bool = False,\n    ) -> OrientedSimplex:\n        sigma = OrientedSimplex.from_vertices(vertices, orientation)\n        if sigma.dimension > self.dimension:\n            raise ValueError(\n                f\"simplex dimension {sigma.dimension} exceeds complex dimension {self.dimension}\"\n            )\n        if sigma.dimension != self.dimension and not allow_lower:\n            raise ValueError(\n                f\"expected top simplex of dimension {self.dimension}, got {sigma.dimension}; \"\n                \"pass allow_lower=True to store lower-dimensional simplices explicitly\"\n            )\n        for v in sigma.vertices:\n            self._vertices.add(v)\n            if v >= self._next_vertex_id:\n                self._next_vertex_id = v + 1\n        key = sigma.key\n        if key in self._top:\n            existing = self._top[key]\n            if existing.orientation != sigma.orientation:\n                raise ValueError(\n                    f\"simplex {key} already present with opposite orientation\"\n                )\n            return existing\n        self._top[key] = sigma\n        return sigma\n\n    def remove_simplex(self, vertices: Sequence[VertexId]) -> bool:\n        key = tuple(sorted(vertices))\n        return self._top.pop(key, None) is not None\n\n    def has_simplex(self, vertices: Sequence[VertexId]) -> bool:\n        return tuple(sorted(vertices)) in self._top\n\n    def get_simplex(self, vertices: Sequence[VertexId]) -> Optional[OrientedSimplex]:\n        return self._top.get(tuple(sorted(vertices)))\n\n    def top_simplices(self) -> List[OrientedSimplex]:\n        return list(self._top.values())\n\n    def n_top_simplices(self) -> int:\n        return len(self._top)\n\n    def all_faces(self, dim: Optional[int] = None) -> Set[Tuple[VertexId, ...]]:\n        faces: Set[Tuple[VertexId, ...]] = set()\n        for sigma in self._top.values():\n            verts = sigma.vertices\n            k = len(verts)\n            from itertools import combinations\n\n            if dim is None:\n                for r in range(1, k + 1):\n                    for comb in combinations(verts, r):\n                        faces.add(tuple(sorted(comb)))\n            else:\n                if dim + 1 > k or dim < 0:\n                    continue\n                for comb in combinations(verts, dim + 1):\n                    faces.add(tuple(sorted(comb)))\n        return faces\n\n    def edges(self) -> Set[Tuple[VertexId, VertexId]]:\n        return {(a, b) for a, b in self.all_faces(1)}  # type: ignore[misc]\n\n    def vertex_degree(self, v: VertexId) -> int:\n        return sum(1 for e in self.edges() if v in e)\n\n    def adjacent_vertices(self, v: VertexId) -> Set[VertexId]:\n        result: Set[VertexId] = set()\n        for a, b in self.edges():\n            if a == v:\n                result.add(b)\n            elif b == v:\n                result.add(a)\n        return result\n\n    def star(self, v: VertexId) -> List[OrientedSimplex]:\n        return [s for s in self._top.values() if v in s.vertices]\n\n    def connected_components(self) -> List[Set[VertexId]]:\n        remaining = set(self._vertices)\n        components: List[Set[VertexId]] = []\n        while remaining:\n            start = next(iter(remaining))\n            stack = [start]\n            comp: Set[VertexId] = set()\n            while stack:\n                u = stack.pop()\n                if u in comp:\n                    continue\n                comp.add(u)\n                for w in self.adjacent_vertices(u):\n                    if w not in comp:\n                        stack.append(w)\n            components.append(comp)\n            remaining -= comp\n        return components\n\n    def is_connected(self) -> bool:\n        if not self._vertices:\n            return True\n        return len(self.connected_components()) == 1\n\n    def check_boundary_square(self) -> bool:\n        return all(boundary_square_is_zero(s) for s in self._top.values())\n\n    def to_dict(self) -> dict:\n        tops = sorted(\n            [\n                {\"vertices\": list(s.vertices), \"orientation\": s.orientation}\n                for s in self._top.values()\n            ],\n            key=lambda d: (d[\"vertices\"], d[\"orientation\"]),\n        )\n        return {\n            \"schema_version\": \"simplicial-complex/v1\",\n            \"dimension\": self.dimension,\n            \"vertices\": sorted(self._vertices),\n            \"top_simplices\": tops,\n        }\n\n    def to_json(self, *, indent: Optional[int] = 2) -> str:\n        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)\n\n    @classmethod\n    def from_dict(cls, data: dict, *, strict: bool = True) -> SimplicialComplex:\n        \"\"\"Deserialize under simplicial-complex/v1.\n\n        When *strict* is True (default), require schema_version and reject\n        malformed dimensions, duplicate vertices in a simplex, invalid\n        orientations, and top simplices that reference missing vertices.\n        Set strict=False for an explicit legacy path that still coerces\n        basic types but does not require the schema key.\n        \"\"\"\n        if not isinstance(data, dict):\n            raise ValueError(\"complex payload must be a dict\")\n        schema = data.get(\"schema_version\")\n        if strict:\n            if schema != \"simplicial-complex/v1\":\n                raise ValueError(\n                    f\"expected schema_version 'simplicial-complex/v1', got {schema!r}\"\n                )\n        elif schema is not None and schema != \"simplicial-complex/v1\":\n            raise ValueError(f\"unsupported complex schema {schema!r}\")\n\n        if \"dimension\" not in data:\n            raise ValueError(\"complex payload missing 'dimension'\")\n        try:\n            dim = int(data[\"dimension\"])\n        except (TypeError, ValueError) as exc:\n            raise ValueError(f\"invalid dimension: {data['dimension']!r}\") from exc\n        if dim < 0:\n            raise ValueError(f\"dimension must be ≥ 0, got {dim}\")\n\n        c = cls(dimension=dim)\n\n        raw_verts = data.get(\"vertices\", [])\n        if not isinstance(raw_verts, list):\n            raise ValueError(\"vertices must be a list\")\n        for v in raw_verts:\n            try:\n                vid = int(v)\n            except (TypeError, ValueError) as exc:\n                raise ValueError(f\"invalid vertex id: {v!r}\") from exc\n            if vid < 0:\n                raise ValueError(f\"vertex id must be non-negative, got {vid}\")\n            c.add_vertex(vid)\n\n        raw_tops = data.get(\"top_simplices\", [])\n        if not isinstance(raw_tops, list):\n            raise ValueError(\"top_simplices must be a list\")\n        known = set(c._vertices)\n        for entry in raw_tops:\n            if not isinstance(entry, dict):\n                raise ValueError(f\"top simplex entry must be a dict, got {type(entry)}\")\n            verts = entry.get(\"vertices\")\n            if not isinstance(verts, (list, tuple)):\n                raise ValueError(f\"simplex vertices must be a sequence, got {verts!r}\")\n            try:\n                verts_t = tuple(int(x) for x in verts)\n            except (TypeError, ValueError) as exc:\n                raise ValueError(f\"invalid simplex vertices: {verts!r}\") from exc\n            if len(set(verts_t)) != len(verts_t):\n                raise ValueError(f\"duplicate vertices in simplex: {verts_t}\")\n            orient = entry.get(\"orientation\", 1)\n            try:\n                orient_i = int(orient)\n            except (TypeError, ValueError) as exc:\n                raise ValueError(f\"invalid orientation: {orient!r}\") from exc\n            if orient_i not in (1, -1):\n                raise ValueError(f\"orientation must be ±1, got {orient_i}\")\n            missing = [v for v in verts_t if v not in known]\n            if missing and strict:\n                pass\n            c.add_simplex(verts_t, orient_i, allow_lower=(len(verts_t) - 1 != dim))\n            known.update(verts_t)\n        return c\n\n    @classmethod\n    def from_json(cls, text: str, *, strict: bool = True) -> SimplicialComplex:\n        return cls.from_dict(json.loads(text), strict=strict)\n\n    def copy(self) -> SimplicialComplex:\n        return SimplicialComplex.from_dict(self.to_dict())\n\n    def __repr__(self) -> str:\n        return (\n            f\"SimplicialComplex(dim={self.dimension}, \"\n            f\"V={self.n_vertices()}, top={self.n_top_simplices()})\"\n        )\n
+"""Dimension-independent simplicial complex.
+
+Stores oriented top-dimensional simplices and derives lower-dimensional
+faces via the boundary operator. Does **not** assume the complex is a
+manifold; structural validity and manifold validity are separate checks.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from spacetime.geometry.simplex import OrientedSimplex, VertexId
+from spacetime.geometry.boundary import boundary, boundary_square_is_zero
+
+
+@dataclass
+class SimplicialComplex:
+    """Finite abstract simplicial complex with oriented top simplices.
+
+    Parameters
+    ----------
+    dimension :
+        Maximum dimension of simplices that will be added as *top* simplices.
+        Lower-dimensional faces are derived automatically.
+    """
+
+    dimension: int
+    _top: Dict[Tuple[VertexId, ...], OrientedSimplex] = field(default_factory=dict)
+    _vertices: Set[VertexId] = field(default_factory=set)
+    _next_vertex_id: int = 0
+
+    def __post_init__(self) -> None:
+        if self.dimension < 0:
+            raise ValueError("dimension must be ≥ 0")
+
+    def add_vertex(self, vid: Optional[VertexId] = None) -> VertexId:
+        if vid is None:
+            while self._next_vertex_id in self._vertices:
+                self._next_vertex_id += 1
+            vid = self._next_vertex_id
+            self._next_vertex_id += 1
+        if vid < 0:
+            raise ValueError(f"vertex id must be non-negative, got {vid}")
+        self._vertices.add(vid)
+        if vid >= self._next_vertex_id:
+            self._next_vertex_id = vid + 1
+        return vid
+
+    def add_vertices(self, n: int) -> List[VertexId]:
+        return [self.add_vertex() for _ in range(n)]
+
+    @property
+    def vertices(self) -> Set[VertexId]:
+        return set(self._vertices)
+
+    def n_vertices(self) -> int:
+        return len(self._vertices)
+
+    def add_simplex(
+        self,
+        vertices: Sequence[VertexId],
+        orientation: int = 1,
+        *,
+        allow_lower: bool = False,
+    ) -> OrientedSimplex:
+        sigma = OrientedSimplex.from_vertices(vertices, orientation)
+        if sigma.dimension > self.dimension:
+            raise ValueError(
+                f"simplex dimension {sigma.dimension} exceeds complex dimension {self.dimension}"
+            )
+        if sigma.dimension != self.dimension and not allow_lower:
+            raise ValueError(
+                f"expected top simplex of dimension {self.dimension}, got {sigma.dimension}; "
+                "pass allow_lower=True to store lower-dimensional simplices explicitly"
+            )
+        for v in sigma.vertices:
+            self._vertices.add(v)
+            if v >= self._next_vertex_id:
+                self._next_vertex_id = v + 1
+        key = sigma.key
+        if key in self._top:
+            existing = self._top[key]
+            if existing.orientation != sigma.orientation:
+                raise ValueError(
+                    f"simplex {key} already present with opposite orientation"
+                )
+            return existing
+        self._top[key] = sigma
+        return sigma
+
+    def remove_simplex(self, vertices: Sequence[VertexId]) -> bool:
+        key = tuple(sorted(vertices))
+        return self._top.pop(key, None) is not None
+
+    def has_simplex(self, vertices: Sequence[VertexId]) -> bool:
+        return tuple(sorted(vertices)) in self._top
+
+    def get_simplex(self, vertices: Sequence[VertexId]) -> Optional[OrientedSimplex]:
+        return self._top.get(tuple(sorted(vertices)))
+
+    def top_simplices(self) -> List[OrientedSimplex]:
+        return list(self._top.values())
+
+    def n_top_simplices(self) -> int:
+        return len(self._top)
+
+    def all_faces(self, dim: Optional[int] = None) -> Set[Tuple[VertexId, ...]]:
+        faces: Set[Tuple[VertexId, ...]] = set()
+        for sigma in self._top.values():
+            verts = sigma.vertices
+            k = len(verts)
+            from itertools import combinations
+
+            if dim is None:
+                for r in range(1, k + 1):
+                    for comb in combinations(verts, r):
+                        faces.add(tuple(sorted(comb)))
+            else:
+                if dim + 1 > k or dim < 0:
+                    continue
+                for comb in combinations(verts, dim + 1):
+                    faces.add(tuple(sorted(comb)))
+        return faces
+
+    def edges(self) -> Set[Tuple[VertexId, VertexId]]:
+        return {(a, b) for a, b in self.all_faces(1)}  # type: ignore[misc]
+
+    def vertex_degree(self, v: VertexId) -> int:
+        return sum(1 for e in self.edges() if v in e)
+
+    def adjacent_vertices(self, v: VertexId) -> Set[VertexId]:
+        result: Set[VertexId] = set()
+        for a, b in self.edges():
+            if a == v:
+                result.add(b)
+            elif b == v:
+                result.add(a)
+        return result
+
+    def star(self, v: VertexId) -> List[OrientedSimplex]:
+        return [s for s in self._top.values() if v in s.vertices]
+
+    def connected_components(self) -> List[Set[VertexId]]:
+        remaining = set(self._vertices)
+        components: List[Set[VertexId]] = []
+        while remaining:
+            start = next(iter(remaining))
+            stack = [start]
+            comp: Set[VertexId] = set()
+            while stack:
+                u = stack.pop()
+                if u in comp:
+                    continue
+                comp.add(u)
+                for w in self.adjacent_vertices(u):
+                    if w not in comp:
+                        stack.append(w)
+            components.append(comp)
+            remaining -= comp
+        return components
+
+    def is_connected(self) -> bool:
+        if not self._vertices:
+            return True
+        return len(self.connected_components()) == 1
+
+    def check_boundary_square(self) -> bool:
+        return all(boundary_square_is_zero(s) for s in self._top.values())
+
+    def to_dict(self) -> dict:
+        tops = sorted(
+            [
+                {"vertices": list(s.vertices), "orientation": s.orientation}
+                for s in self._top.values()
+            ],
+            key=lambda d: (d["vertices"], d["orientation"]),
+        )
+        return {
+            "schema_version": "simplicial-complex/v1",
+            "dimension": self.dimension,
+            "vertices": sorted(self._vertices),
+            "top_simplices": tops,
+        }
+
+    def to_json(self, *, indent: Optional[int] = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
+
+    @classmethod
+    def from_dict(cls, data: dict, *, strict: bool = True) -> "SimplicialComplex":
+        if not isinstance(data, dict):
+            raise ValueError("complex payload must be a dict")
+        schema = data.get("schema_version")
+        if strict:
+            if schema != "simplicial-complex/v1":
+                raise ValueError(
+                    f"expected schema_version 'simplicial-complex/v1', got {schema!r}"
+                )
+        elif schema is not None and schema != "simplicial-complex/v1":
+            raise ValueError(f"unsupported complex schema {schema!r}")
+
+        if "dimension" not in data:
+            raise ValueError("complex payload missing 'dimension'")
+        try:
+            dim = int(data["dimension"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid dimension: {data['dimension']!r}") from exc
+        if dim < 0:
+            raise ValueError(f"dimension must be ≥ 0, got {dim}")
+
+        c = cls(dimension=dim)
+
+        raw_verts = data.get("vertices", [])
+        if not isinstance(raw_verts, list):
+            raise ValueError("vertices must be a list")
+        for v in raw_verts:
+            try:
+                vid = int(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid vertex id: {v!r}") from exc
+            if vid < 0:
+                raise ValueError(f"vertex id must be non-negative, got {vid}")
+            c.add_vertex(vid)
+
+        raw_tops = data.get("top_simplices", [])
+        if not isinstance(raw_tops, list):
+            raise ValueError("top_simplices must be a list")
+        known = set(c._vertices)
+        for entry in raw_tops:
+            if not isinstance(entry, dict):
+                raise ValueError(f"top simplex entry must be a dict, got {type(entry)}")
+            verts = entry.get("vertices")
+            if not isinstance(verts, (list, tuple)):
+                raise ValueError(f"simplex vertices must be a sequence, got {verts!r}")
+            try:
+                verts_t = tuple(int(x) for x in verts)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid simplex vertices: {verts!r}") from exc
+            if len(set(verts_t)) != len(verts_t):
+                raise ValueError(f"duplicate vertices in simplex: {verts_t}")
+            orient = entry.get("orientation", 1)
+            try:
+                orient_i = int(orient)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid orientation: {orient!r}") from exc
+            if orient_i not in (1, -1):
+                raise ValueError(f"orientation must be ±1, got {orient_i}")
+            c.add_simplex(verts_t, orient_i, allow_lower=(len(verts_t) - 1 != dim))
+            known.update(verts_t)
+        return c
+
+    @classmethod
+    def from_json(cls, text: str, *, strict: bool = True) -> "SimplicialComplex":
+        return cls.from_dict(json.loads(text), strict=strict)
+
+    def copy(self) -> "SimplicialComplex":
+        return SimplicialComplex.from_dict(self.to_dict())
+
+    def __repr__(self) -> str:
+        return (
+            f"SimplicialComplex(dim={self.dimension}, "
+            f"V={self.n_vertices()}, top={self.n_top_simplices()})"
+        )
