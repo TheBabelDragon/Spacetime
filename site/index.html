@@ -6,7 +6,7 @@
   <title>Spacetime Observatory — Babel Dragon</title>
   <meta name="description" content="Browser research interface for discrete geometry and 2D CDT. Browser previews are not Python results." />
   <link rel="stylesheet" href="css/observatory.css" />
-  <script>window.__SPACETIME_BUILD__ = { ui: "0.3.0", schema: "ensemble/v1" };</script>
+  <script>window.__SPACETIME_BUILD__ = { ui: "0.5.0", schema: "statistical-ensemble/v1" };</script>
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -22,17 +22,18 @@
       <a href="#geometry">Geometry</a>
       <a href="#spectral">Spectral</a>
       <a href="#ensemble">Ensemble</a>
+      <a href="#stats">Statistics</a>
       <a href="#experiments">Experiments</a>
       <a href="#validation">Validation</a>
       <a href="https://github.com/TheBabelDragon/Spacetime" target="_blank" rel="noopener">GitHub</a>
     </nav>
-    <div class="build-id" id="buildId" title="Build identity">UI 0.3.0</div>
+    <div class="build-id" id="buildId" title="Build identity">UI 0.5.0</div>
   </header>
   <main>
     <section class="banner notice" role="note">
       <strong>Browser-side demonstration.</strong>
-      Calculations here are previews. Python (<code>spacetime.ensemble</code>) is authoritative for published claims.
-      v0.3 ensemble class: <code>fixed_geometry_sampling_ensemble</code> (start-sampling only; not independent triangulations).
+      Calculations here are previews. Python (<code>spacetime.ensemble</code>, <code>spacetime.stats</code>) is authoritative for published claims.
+      v0.5 adds finite-run statistical diagnostics; a stable trace is not proof of equilibrium.
     </section>
     <section id="geometry" class="panel">
       <div class="panel-head"><h2>2D CDT Triangulation Explorer</h2><span class="badge">geometry</span></div>
@@ -99,6 +100,17 @@
         </div>
       </div>
     </section>
+    <section id="stats" class="panel">
+      <div class="panel-head"><h2>Statistical Diagnostics</h2><span class="badge demo">v0.5 · python authoritative</span></div>
+      <div class="card">
+        <p class="caption">Load a <code>statistical_geometry_ensemble</code> JSON manifest (from Python) to display per-chain acceptance, ESS, τ<sub>int</sub>, and R-hat. Visual stability is not equilibrium.</p>
+        <div class="btn-row">
+          <button type="button" id="btnLoadStats" class="primary">Load stats JSON</button>
+          <input type="file" id="fileStats" accept="application/json,.json" hidden />
+        </div>
+        <div id="statsPanel" class="meta-block">No statistical manifest loaded. Diagnostics unavailable.</div>
+      </div>
+    </section>
     <section id="experiments" class="panel">
       <div class="panel-head"><h2>Experiment Manifests</h2></div>
       <div class="layout-2">
@@ -132,6 +144,30 @@
   <script src="js/cdt.js"></script>
   <script src="js/diffusion.js"></script>
   <script src="js/ensemble.js"></script>
+  <script src="js/stats.js"></script>
   <script src="js/app.js"></script>
+  <script>
+    (function () {
+      var btn = document.getElementById("btnLoadStats");
+      var file = document.getElementById("fileStats");
+      var panel = document.getElementById("statsPanel");
+      if (!btn || !file || !panel || !window.SpacetimeStats) return;
+      btn.addEventListener("click", function () { file.click(); });
+      file.addEventListener("change", function () {
+        var f = file.files && file.files[0];
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          try {
+            var data = JSON.parse(String(reader.result || "{}"));
+            window.SpacetimeStats.renderStatisticalManifest(data, panel);
+          } catch (e) {
+            panel.textContent = "Failed to parse statistical manifest: " + e;
+          }
+        };
+        reader.readAsText(f);
+      });
+    })();
+  </script>
 </body>
 </html>
