@@ -17,15 +17,16 @@ from spacetime.models.cdt2d.validation import validate_cdt2d
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     apply_global_spatial_shift,
-    band_codes_equal_up_to_allowed_iso,
     geometry_fingerprint,
     iso_signature,
     legal_band_flips,
     proposal_probability,
+    triangles_from_band_codes,
+    triangulations_equivalent_under_allowed_iso,
     try_band_flip,
     try_spatial_shear,
     _raw_band_codes,
-    _reflect_bands,
+    _triangle_key_set,
 )
 
 
@@ -68,31 +69,33 @@ def test_flat_geometry_valid_periodic_and_open():
 
 
 @pytest.mark.parametrize("periodic", [False, True])
-def test_iso_signature_matches_allowed_orbit_exhaustive(periodic):
-    """iso_signature equality ↔ membership in the explicitly allowed orbit.
+def test_iso_signature_matches_independent_triangulation_oracle(periodic):
+    """iso_signature equality ↔ independent vertex-bijection orbit membership.
 
-    Enumerates flat + single + double flip configurations for a small
-    (N,T). For every pair, compares signature equality to independent
-    orbit membership under global spatial shifts (and time-band rotations
-    when periodic). Includes pairs with similar band codes that are not
-    related by a global shift.
+    The reference oracle applies allowed maps to *actual triangle vertex sets*
+    and does not use band codes or iso_signature internals.
     """
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=periodic)
     configs = _all_single_double_flip_configs(cfg)
     assert len(configs) >= 3
 
+    seed = configs[-1]
+    for s in range(cfg.n_spatial):
+        configs.append(apply_global_spatial_shift(seed, s))
+
+    by_fp = {geometry_fingerprint(g): g for g in configs}
+    configs = list(by_fp.values())
+
     sigs = [iso_signature(g) for g in configs]
-    codes = [_raw_band_codes(g) for g in configs]
 
     for i, j in itertools.product(range(len(configs)), repeat=2):
-        in_orbit = band_codes_equal_up_to_allowed_iso(
-            codes[i], codes[j], periodic_time=periodic
-        )
+        in_orbit = triangulations_equivalent_under_allowed_iso(configs[i], configs[j])
         same_sig = sigs[i] == sigs[j]
         assert same_sig == in_orbit, (
             f"periodic={periodic} pair ({i},{j}): "
             f"same_sig={same_sig} in_orbit={in_orbit}\n"
-            f"codes_i={codes[i]}\ncodes_j={codes[j]}"
+            f"codes_i={_raw_band_codes(configs[i])}\n"
+            f"codes_j={_raw_band_codes(configs[j])}"
         )
 
 
@@ -115,6 +118,7 @@ def test_global_spatial_rotation_orbit_same_signature(periodic):
         shifted = apply_global_spatial_shift(tri, s)
         assert validate_cdt2d(shifted).ok
         assert iso_signature(shifted) == iso0
+        assert triangulations_equivalent_under_allowed_iso(tri, shifted)
 
 
 def test_reflection_not_quotiented():
@@ -126,30 +130,26 @@ def test_reflection_not_quotiented():
     assert tri is not None
     tri = try_band_flip(tri, 0, 1)
     assert tri is not None
-    raw = _raw_band_codes(tri)
-    reflected = _reflect_bands(raw)
-    if raw != reflected and not band_codes_equal_up_to_allowed_iso(
-        raw, reflected, periodic_time=False
-    ):
-        from spacetime.samplers.geometry_moves import _shift_bands
-        import hashlib
-        import json
+    N = cfg.n_spatial
+    mirrored = CDT2DTriangulation.from_dict(tri.to_dict())
+    old = list(mirrored.complex.top_simplices())
+    for s in list(mirrored.complex.top_simplices()):
+        mirrored.complex.remove_simplex(s.key)
+    mirrored.triangle_types.clear()
 
-        def sig_from_codes(codes):
-            n = len(codes[0])
-            cands = [_shift_bands(codes, s) for s in range(n)]
-            best = min(cands)
-            payload = {
-                "n_spatial": cfg.n_spatial,
-                "n_time": cfg.n_time,
-                "periodic_time": False,
-                "bands": [list(b) for b in best],
-                "iso_group": "foliation_preserving_global_spatial_shift",
-            }
-            blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            return hashlib.sha256(blob.encode()).hexdigest()
+    def refl(v: int) -> int:
+        from spacetime.models.cdt2d.triangulation import time_of, space_of, vertex_id
+        t = time_of(v, N)
+        x = space_of(v, N)
+        return vertex_id(t, (-x) % N, N)
 
-        assert sig_from_codes(raw) != sig_from_codes(reflected)
+    for s in old:
+        verts = tuple(refl(v) for v in s.vertices)
+        mirrored.add_triangle(*verts, orientation=s.orientation)
+    assert validate_cdt2d(mirrored).ok
+    if _triangle_key_set(tri) != _triangle_key_set(mirrored):
+        if not triangulations_equivalent_under_allowed_iso(tri, mirrored):
+            assert iso_signature(tri) != iso_signature(mirrored)
 
 
 def test_relative_band_shift_not_auto_collapsed():
@@ -164,23 +164,18 @@ def test_relative_band_shift_not_auto_collapsed():
     b = try_band_flip(b, 1, 0)
     assert a is not None and b is not None
     assert iso_signature(a) != iso_signature(b)
-    assert not band_codes_equal_up_to_allowed_iso(
-        _raw_band_codes(a), _raw_band_codes(b), periodic_time=False
-    )
+    assert not triangulations_equivalent_under_allowed_iso(a, b)
 
 
-def test_band_codes_determine_triangulation_on_flip_orbit():
-    """Within the flip orbit, equal coordinate band codes ⇒ equal label fingerprints."""
-    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
-    configs = _all_single_double_flip_configs(cfg)
-    by_codes = {}
-    for g in configs:
-        key = _raw_band_codes(g)
-        fp = geometry_fingerprint(g)
-        if key in by_codes:
-            assert by_codes[key] == fp
-        else:
-            by_codes[key] = fp
+def test_band_codes_reconstruct_triangle_set():
+    """Band codes completely determine the triangle set on the flip orbit."""
+    for periodic in (False, True):
+        cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=periodic)
+        for g in _all_single_double_flip_configs(cfg):
+            codes = _raw_band_codes(g)
+            reconstructed = triangles_from_band_codes(cfg, codes)
+            actual = _triangle_key_set(g)
+            assert reconstructed == actual
 
 
 def test_band_flip_changes_iso_class_when_applicable():
@@ -194,6 +189,7 @@ def test_band_flip_changes_iso_class_when_applicable():
     assert flipped is not None
     assert validate_cdt2d(flipped).ok
     assert iso_signature(flipped) != iso0
+    assert not triangulations_equivalent_under_allowed_iso(tri, flipped)
 
 
 def test_band_flip_involution_and_reverse_proposal():
@@ -339,15 +335,15 @@ def test_geometry_fingerprint_stable():
 
 
 def test_exports_resolve():
-    from spacetime.ensemble import IndependentEnsembleConfig, run_independent_ensemble
+    from spacetime.ensemble import IndependentEnsembleConfig
     from spacetime.samplers import (
         iso_signature,
         legal_band_flips,
         proposal_probability,
-        band_codes_equal_up_to_allowed_iso,
+        triangulations_equivalent_under_allowed_iso,
     )
     assert IndependentEnsembleConfig is not None
     assert iso_signature is not None
     assert legal_band_flips is not None
     assert proposal_probability is not None
-    assert band_codes_equal_up_to_allowed_iso is not None
+    assert triangulations_equivalent_under_allowed_iso is not None
