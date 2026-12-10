@@ -393,3 +393,55 @@ def test_out_of_range_periodic_label_structured():
     diag = validate_causal(cs)
     assert not diag.ok
     assert any("outside" in i for i in diag.issues)
+
+
+def test_measure_complex_geometry_2d_aliases():
+    c = SimplicialComplex(dimension=2)
+    c.add_simplex([0, 1, 2])
+    out = measure_complex_geometry(c)
+    assert out["schema_version"] == "complex-geometry-observables/v1"
+    assert out["dimension"] == 2
+    assert out["triangle_count"] == 1
+    assert out["edge_count"] == 3
+    assert out["vertex_count"] == 3
+    assert "tetrahedron_count" not in out
+
+
+def test_validate_complex_boundary_square():
+    c = SimplicialComplex(dimension=2)
+    c.add_simplex([0, 1, 2])
+    diag = validate_complex(c)
+    assert diag.ok
+    assert diag.boundary_square_ok
+
+
+def test_mixed_dimension_add_raises():
+    c = SimplicialComplex(dimension=2)
+    with pytest.raises(ValueError, match="expected top simplex"):
+        c.add_simplex([0, 1])  # dim 1
+
+
+def test_serialization_determinism_sorted():
+    c = SimplicialComplex(dimension=1)
+    c.add_simplex([2, 0])
+    c.add_simplex([1, 0])
+    d1 = c.to_dict()
+    d2 = c.to_dict()
+    assert d1 == d2
+    assert d1["vertices"] == sorted(d1["vertices"])
+    assert d1["top_simplices"][0]["vertices"] == [0, 1] or d1["top_simplices"][0]["vertices"] == [0, 2]
+
+
+def test_causal_roundtrip_invalid_payload_rejects_float_n_time():
+    c = SimplicialComplex(dimension=0)
+    c.add_vertex(0)
+    payload = {
+        "schema_version": CAUSAL_SCHEMA_VERSION,
+        "periodic_time": False,
+        "max_time_gap": 1,
+        "n_time": 2.5,
+        "time_of_vertex": {"0": 0},
+        "complex": c.to_dict(),
+    }
+    with pytest.raises(ValueError, match="n_time"):
+        CausalStructure.from_dict(payload, strict=True)
