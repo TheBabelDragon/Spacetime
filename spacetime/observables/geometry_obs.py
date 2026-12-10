@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from spacetime.models.cdt2d.triangulation import CDT2DTriangulation
-from spacetime.samplers.geometry_moves import iso_signature
 
 OBSERVABLE_SCHEMA_VERSION = "geometry-observables/v1"
 
@@ -47,6 +46,9 @@ def obs_temporal_extent(tri: CDT2DTriangulation) -> Dict[str, Any]:
 
 
 def obs_iso_signature(tri: CDT2DTriangulation) -> Dict[str, Any]:
+    # Lazy import avoids circular import: observables ↔ models.action ↔ samplers
+    from spacetime.samplers.geometry_moves import iso_signature
+
     return {
         "name": "iso_signature",
         "version": "1",
@@ -86,7 +88,6 @@ def summarize_observable_traces(
 
     out: Dict[str, Dict[str, Any]] = {}
     for name, series in traces.items():
-        # Only summarize numeric series
         numeric = [float(v) for v in series if isinstance(v, (int, float))]
         if len(numeric) == len(series) and series:
             out[name] = summarize_series(numeric)
