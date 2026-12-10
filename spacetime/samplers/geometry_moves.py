@@ -43,9 +43,11 @@ inter-band alignment is preserved because every band receives the same
 spatial shift.
 
 This is a canonical form for the restricted CDT band-code representation
-under that group. It is not a general abstract simplicial-complex
-isomorphism test. Completeness of band codes for the flip orbit is
-checked against an independent orbit-membership oracle in tests.
+under that group. ``distinct_iso_classes`` counts equivalence classes under
+this explicitly defined band-code symmetry group. Tests compare
+``iso_signature`` against an independent triangulation-level orbit oracle
+(vertex bijections applied to actual simplex sets), not against another
+band-code transform.
 """
 
 from __future__ import annotations
@@ -304,28 +306,6 @@ def iso_signature(tri: CDT2DTriangulation) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def band_codes_equal_up_to_allowed_iso(
-    a: Tuple[Tuple[int, ...], ...],
-    b: Tuple[Tuple[int, ...], ...],
-    *,
-    periodic_time: bool,
-) -> bool:
-    """True iff band-code tuples lie in the same allowed-isomorphism orbit."""
-    if len(a) != len(b):
-        return False
-    n = len(a[0]) if a else 0
-    for s in range(max(n, 1)):
-        shifted = _shift_bands(a, s)
-        if periodic_time and shifted:
-            m = len(shifted)
-            for t in range(m):
-                if shifted[t:] + shifted[:t] == b:
-                    return True
-        elif shifted == b:
-            return True
-    return False
-
-
 def geometry_fingerprint(tri: CDT2DTriangulation) -> str:
     """Label-dependent SHA-256 of full triangulation serialization."""
     payload = json.dumps(tri.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -345,6 +325,104 @@ def apply_global_spatial_shift(tri: CDT2DTriangulation, shift: int) -> CDT2DTria
             raise RuntimeError(f"global shift failed at slice {t}")
         cur = nxt
     return cur
+
+
+def _triangle_key_set(tri: CDT2DTriangulation) -> frozenset:
+    """Unordered set of sorted vertex triples (label-dependent)."""
+    return frozenset(tuple(sorted(s.vertices)) for s in tri.complex.top_simplices())
+
+
+def apply_allowed_vertex_map(
+    tri: CDT2DTriangulation,
+    *,
+    spatial_shift: int = 0,
+    time_shift: int = 0,
+) -> frozenset:
+    """Image of the triangle set under an allowed orientation-preserving map.
+
+    Vertex map: (t, x) -> ((t + time_shift) mod T, (x + spatial_shift) mod N).
+    ``time_shift`` must be 0 unless ``periodic_time``.
+    Operates on actual simplex vertices — independent of band-code machinery.
+    """
+    cfg = tri.config
+    N = cfg.n_spatial
+    T = cfg.n_time
+    if time_shift % T != 0 and not cfg.periodic_time:
+        raise ValueError("time_shift only allowed when periodic_time is True")
+    ss = spatial_shift % N
+    ts = time_shift % T if cfg.periodic_time else 0
+
+    def map_v(v: int) -> int:
+        t = time_of(v, N)
+        x = space_of(v, N)
+        return vertex_id((t + ts) % T, (x + ss) % N, N)
+
+    out = []
+    for s in tri.complex.top_simplices():
+        out.append(tuple(sorted(map_v(v) for v in s.vertices)))
+    return frozenset(out)
+
+
+def triangulations_equivalent_under_allowed_iso(
+    a: CDT2DTriangulation,
+    b: CDT2DTriangulation,
+) -> bool:
+    """Independent reference oracle: true iff some allowed vertex bijection
+    maps the triangle set of ``a`` onto that of ``b``.
+
+    Enumerates global spatial shifts and (if periodic) time shifts; applies
+    each map to the actual vertices of ``a``; compares resulting simplex sets
+    to ``b``. Does **not** use band codes or ``iso_signature``.
+    """
+    if a.config.n_spatial != b.config.n_spatial:
+        return False
+    if a.config.n_time != b.config.n_time:
+        return False
+    if a.config.periodic_time != b.config.periodic_time:
+        return False
+    target = _triangle_key_set(b)
+    N = a.config.n_spatial
+    T = a.config.n_time
+    time_shifts = range(T) if a.config.periodic_time else (0,)
+    for ss in range(N):
+        for ts in time_shifts:
+            if apply_allowed_vertex_map(a, spatial_shift=ss, time_shift=ts) == target:
+                return True
+    return False
+
+
+def triangles_from_band_codes(
+    cfg: CDT2DConfig,
+    bands: Tuple[Tuple[int, ...], ...],
+) -> frozenset:
+    """Reconstruct the expected triangle vertex-set from coordinate band codes.
+
+    Code 0 → flat diagonals; code 1 → crossed. Independent check that band
+    codes completely determine the triangulation on the supported representation.
+    """
+    N = cfg.n_spatial
+    pairs = _time_pairs(cfg)
+    if len(bands) != len(pairs):
+        raise ValueError("band count does not match time-gap count")
+    tris = []
+    for (t_lo, t_hi), codes in zip(pairs, bands):
+        if len(codes) != N:
+            raise ValueError("band width does not match n_spatial")
+        for x, code in enumerate(codes):
+            x_next = (x + 1) % N
+            a = vertex_id(t_lo, x, N)
+            b = vertex_id(t_lo, x_next, N)
+            c = vertex_id(t_hi, x, N)
+            d = vertex_id(t_hi, x_next, N)
+            if code == 0:
+                tris.append(tuple(sorted((a, b, c))))
+                tris.append(tuple(sorted((b, c, d))))
+            elif code == 1:
+                tris.append(tuple(sorted((a, b, d))))
+                tris.append(tuple(sorted((a, c, d))))
+            else:
+                raise ValueError(f"unsupported plaquette code {code}")
+    return frozenset(tris)
 
 
 @dataclass
