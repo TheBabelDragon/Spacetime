@@ -264,3 +264,133 @@ def test_fixed_and_independent_still_importable():
         )
     )
     assert ri.to_dict()["experiment_class"] == "independent_geometry_ensemble"
+
+
+def test_crossed_plaquette_computed_and_changes():
+    """Crossed-plaquette observables are computed from band codes and change under flips."""
+    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
+    tri = CDT2DTriangulation(cfg)
+    tri.build_flat_cylinder()
+    m0 = measure_geometry(tri)
+    assert m0["by_name"]["crossed_plaquette_count"] == 0
+    assert m0["by_name"]["crossed_plaquette_fraction"] == 0.0
+    assert m0["by_name"]["triangle_count"] == 16  # invariant
+
+    from spacetime.samplers.geometry_moves import IndependentGeometrySampler
+
+    sampler = IndependentGeometrySampler(cdt_config=cfg, seed=7, n_sweeps=0)
+    vals = []
+    for _ in range(30):
+        sampler.step()
+        vals.append(measure_geometry(sampler.triangulation)["by_name"]["crossed_plaquette_fraction"])
+    assert any(v != 0.0 for v in vals), "fraction should change under valid flips"
+    # Reproducible for identical seed
+    s2 = IndependentGeometrySampler(cdt_config=cfg, seed=7, n_sweeps=0)
+    vals2 = []
+    for _ in range(30):
+        s2.step()
+        vals2.append(measure_geometry(s2.triangulation)["by_name"]["crossed_plaquette_fraction"])
+    assert vals == vals2
+
+
+def test_constant_observable_unsuitable_for_iact():
+    series = [4.0] * 40
+    ac = estimate_integrated_autocorr_time(series)
+    assert not ac.reliable
+    assert ac.reason == "constant_or_zero_variance"
+    ess = estimate_ess(series)
+    assert not ess.reliable
+
+
+def test_nonconstant_primary_diagnostics():
+    """With variation and enough samples, diagnostics can be reliable (heuristic only)."""
+    n = 64
+    # Mild positive autocorrelation
+    series = []
+    x = 0.0
+    for i in range(n):
+        x = 0.7 * x + 0.3 * ((i * 17) % 11) / 11.0
+        series.append(x)
+    ac = estimate_integrated_autocorr_time(series)
+    assert ac.reliable
+    assert ac.tau_int is not None and ac.tau_int >= 1.0
+    ess = estimate_ess(series)
+    assert ess.reliable
+    assert ess.ess is not None and ess.ess <= n
+
+
+def test_iact_independent_reference():
+    """Near-independent series: tau_int close to 1."""
+    n = 100
+    series = [((i * 31) % 101) / 101.0 for i in range(n)]
+    ac = estimate_integrated_autocorr_time(series)
+    assert ac.reliable
+    assert ac.tau_int is not None
+    assert 0.5 <= ac.tau_int <= 3.0
+
+
+def test_iact_positively_correlated_reference():
+    x = [0.0]
+    for i in range(99):
+        x.append(0.8 * x[-1] + 0.2 * ((i * 13) % 7) / 7.0)
+    ac = estimate_integrated_autocorr_time(x)
+    assert ac.reliable
+    assert ac.tau_int is not None and ac.tau_int > 1.5
+
+
+def test_iact_negatively_correlated_reference():
+    # Alternating sign tends to produce negative lag-1 autocorr → early stop
+    series = [1.0 if i % 2 == 0 else -1.0 for i in range(80)]
+    ac = estimate_integrated_autocorr_time(series)
+    # May be reliable with small tau or stop early
+    assert ac.n == 80
+    if ac.reliable:
+        assert ac.tau_int is not None and ac.tau_int < 5.0
+
+
+def test_iact_rejects_nonfinite():
+    with pytest.raises(ValueError):
+        estimate_integrated_autocorr_time([1.0, float("nan"), 2.0])
+    with pytest.raises(ValueError):
+        estimate_integrated_autocorr_time([1.0, float("inf")])
+
+
+def test_split_rhat_stuck_identical_constant():
+    chains = [[5.0] * 20, [5.0] * 20]
+    r = split_rhat(chains)
+    assert not r.reliable
+    assert r.reason == "all_chains_constant_identical"
+
+
+def test_split_rhat_shifted_chains():
+    a = [float(i) for i in range(40)]
+    b = [float(i) + 50.0 for i in range(40)]
+    r = split_rhat([a, b])
+    # Different means → large between variance
+    if r.reliable:
+        assert r.rhat is not None and r.rhat > 1.2
+    else:
+        assert r.reason  # any explicit reason
+
+
+def test_split_rhat_short_chains():
+    r = split_rhat([[1.0, 2.0], [3.0, 4.0]])
+    assert not r.reliable
+    assert r.reason == "series_too_short"
+
+
+def test_default_primary_is_crossed_fraction():
+    cfg = StatisticalEnsembleConfig()
+    assert cfg.primary_observable == "crossed_plaquette_fraction"
+
+
+def test_move_accounting_fields():
+    cfg = StatisticalEnsembleConfig(
+        n_spatial=3, n_time=2, n_chains=1, master_seed=0, n_steps=12, burn_in=2
+    )
+    result = run_statistical_ensemble(cfg)
+    c = result.chains[0]
+    assert c.move_stats["n_recorded_states"] == 12
+    assert c.move_stats["n_attempted_updates"] == 11
+    assert c.move_stats["attempted"] == c.move_stats["accepted"] + c.move_stats["rejected"]
+    assert c.move_stats.get("invalid", 0) <= c.move_stats["rejected"]
