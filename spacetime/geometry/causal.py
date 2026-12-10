@@ -38,6 +38,8 @@ class CausalStructure:
     n_time: Optional[int] = None
 
     def __post_init__(self) -> None:
+        if type(self.periodic_time) is not bool:
+            raise ValueError(f"periodic_time must be a bool, got {self.periodic_time!r}")
         if not _is_pos_int(self.max_time_gap):
             raise ValueError(f"max_time_gap must be a positive integer, got {self.max_time_gap!r}")
         if self.n_time is not None and not _is_pos_int(self.n_time):
@@ -72,11 +74,23 @@ class CausalStructure:
         return set(self.time_of_vertex) == self.complex_.vertices
 
     def _delta_t(self, ta: int, tb: int) -> int:
-        """Minimal absolute time difference; never negative."""
-        d = abs(int(ta) - int(tb))
+        """Minimal absolute time difference; never negative.
+
+        When periodic_time is enabled, both labels must lie in ``[0, n_time)``.
+        Out-of-range labels do **not** clamp to distance 0; a value larger than
+        any valid periodic gap is returned so ``edge_kind`` classifies the edge
+        as INVALID.
+        """
+        ta_i = int(ta)
+        tb_i = int(tb)
+        d = abs(ta_i - tb_i)
         if self.periodic_time and self.n_time is not None and self.n_time > 0:
             n = int(self.n_time)
-            d = min(d, max(0, n - d))
+            if not (0 <= ta_i < n and 0 <= tb_i < n):
+                # Invalid periodic labels: never report spacelike (dt==0).
+                # n is strictly larger than any valid min(d, n-d) distance.
+                return n
+            d = min(d, n - d)
         return max(0, d)
 
     def edge_kind(self, a: VertexId, b: VertexId) -> EdgeKind:

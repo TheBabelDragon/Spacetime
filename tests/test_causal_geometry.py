@@ -445,3 +445,88 @@ def test_causal_roundtrip_invalid_payload_rejects_float_n_time():
     }
     with pytest.raises(ValueError, match="n_time"):
         CausalStructure.from_dict(payload, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# Periodic _delta_t correctness (regression)
+# ---------------------------------------------------------------------------
+
+
+def test_periodic_wraparound_distance_n4_labels_0_3():
+    """n_time=4, labels 0 and 3 → distance 1 (valid wraparound)."""
+    c = SimplicialComplex(dimension=1)
+    c.add_simplex([0, 1], allow_lower=True)
+    cs = CausalStructure(
+        complex_=c,
+        time_of_vertex={0: 0, 1: 3},
+        periodic_time=True,
+        n_time=4,
+        max_time_gap=1,
+    )
+    assert cs._delta_t(0, 3) == 1
+    assert cs._delta_t(3, 0) == 1
+    assert cs.edge_kind(0, 1) == EdgeKind.TIMELIKE
+    assert validate_causal(cs).ok
+
+
+def test_periodic_out_of_range_label_never_spacelike():
+    """n_time=4, labels 0 and 5 → invalid; distance must not collapse to 0."""
+    c = SimplicialComplex(dimension=1)
+    c.add_simplex([0, 1], allow_lower=True)
+    cs = CausalStructure(
+        complex_=c,
+        time_of_vertex={0: 0, 1: 0},
+        periodic_time=True,
+        n_time=4,
+        max_time_gap=1,
+    )
+    # Mutate after construction (bypasses __post_init__ range check)
+    cs.time_of_vertex[1] = 5
+    dt = cs._delta_t(0, 5)
+    assert dt != 0, "out-of-range periodic distance must never clamp to zero"
+    assert dt >= 4
+    assert cs.edge_kind(0, 1) == EdgeKind.INVALID
+    diag = validate_causal(cs)
+    assert not diag.ok
+    assert diag.n_invalid_edges >= 1 or any("outside" in i for i in diag.issues)
+
+
+def test_periodic_negative_label_invalid():
+    """n_time=4, negative periodic label → invalid edge, never spacelike."""
+    c = SimplicialComplex(dimension=1)
+    c.add_simplex([0, 1], allow_lower=True)
+    cs = CausalStructure(
+        complex_=c,
+        time_of_vertex={0: 0, 1: 0},
+        periodic_time=True,
+        n_time=4,
+        max_time_gap=1,
+    )
+    cs.time_of_vertex[1] = -1
+    assert cs._delta_t(0, -1) != 0
+    assert cs.edge_kind(0, 1) == EdgeKind.INVALID
+
+
+def test_direct_construction_rejects_non_bool_periodic_time():
+    """periodic_time must be an actual bool at construction, not only in from_dict."""
+    c = SimplicialComplex(dimension=1)
+    c.add_vertices(2)
+    with pytest.raises(ValueError, match="periodic_time must be a bool"):
+        CausalStructure(complex_=c, periodic_time=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="periodic_time must be a bool"):
+        CausalStructure(complex_=c, periodic_time="yes")  # type: ignore[arg-type]
+
+
+def test_nonperiodic_out_of_range_still_uses_absolute_distance():
+    """Non-periodic path unchanged: absolute distance, no wraparound."""
+    c = SimplicialComplex(dimension=1)
+    c.add_simplex([0, 1], allow_lower=True)
+    cs = CausalStructure(
+        complex_=c,
+        time_of_vertex={0: 0, 1: 5},
+        periodic_time=False,
+        max_time_gap=1,
+        n_time=10,
+    )
+    assert cs._delta_t(0, 5) == 5
+    assert cs.edge_kind(0, 1) == EdgeKind.INVALID
