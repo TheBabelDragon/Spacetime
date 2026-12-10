@@ -179,6 +179,7 @@ class SimplicialComplex:
             key=lambda d: (d["vertices"], d["orientation"]),
         )
         return {
+            "schema_version": "simplicial-complex/v1",
             "dimension": self.dimension,
             "vertices": sorted(self._vertices),
             "top_simplices": tops,
