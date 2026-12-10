@@ -10,6 +10,8 @@ Experiment classes
   variability is diffusion-start sampling only.
 - ``independent_geometry_ensemble`` (v0.4): Markov-evolved geometries that
   may differ in connectivity; spectral dimension aggregated across geometries.
+- ``statistical_geometry_ensemble`` (v0.5): multi-chain statistical validation
+  with burn-in, IACT, ESS, and split R-hat diagnostics.
 """
 
 from spacetime.ensemble.config import EnsembleConfig, validate_config
@@ -20,6 +22,12 @@ from spacetime.ensemble.independent import (
     IndependentEnsembleResult,
     run_independent_ensemble,
     validate_independent_config,
+)
+from spacetime.ensemble.statistical import (
+    StatisticalEnsembleConfig,
+    StatisticalEnsembleResult,
+    run_statistical_ensemble,
+    validate_statistical_config,
 )
 
 __all__ = [
@@ -34,4 +42,8 @@ __all__ = [
     "IndependentEnsembleResult",
     "run_independent_ensemble",
     "validate_independent_config",
+    "StatisticalEnsembleConfig",
+    "StatisticalEnsembleResult",
+    "run_statistical_ensemble",
+    "validate_statistical_config",
 ]

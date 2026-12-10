@@ -152,21 +152,63 @@ Repository Settings → Pages → Build and deployment:
 
 **Source: GitHub Actions**
 
-A successful PR validation does **not** publish the site.
-Production deployment occurs after merging into `main` and
-successfully completing the Pages deployment job.
+A successful PR validation does **not** publish the site.  
+Production deployment occurs after merging into `main` and successfully completing the Pages deployment job.
+
+---
 
 ## Status
 
-**v0.1 — Discrete geometry core + Observatory shell**
+**v0.5 — Statistical validation layer**
 
-- Repository created and positioned in the Babel Dragon ecosystem.
-- Dimension-independent simplicial geometry core and 2D CDT model implemented.
-- Browser Observatory (`site/`) published via GitHub Pages after merge to `main`.
-- Next milestone: ensemble-based spectral dimension with reproducible experiment records (v0.2 research engine).
+- Finite-run MCMC diagnostics: burn-in/thin, acceptance accounting, integrated autocorrelation time (biased 1/n + initial-positive truncation), ESS, classical split-chain R-hat (raw estimator, not bounded at 1).
+- Explicit distinction between *computable* and *reliable* IACT/ESS; `n/τ_int` ratio and low-information warnings.
+- Versioned geometry observables (default primary: `crossed_plaquette_fraction`) and multi-chain `statistical_geometry_ensemble` experiment class.
+- Machine-readable JSON manifests distinguishing raw vs retained samples and move accounting (`invalid ⊆ rejected`).
+- Observatory panel: DOM-safe rendering, validateManifest, per-chain tables, shared-scale cross-chain overlays + individual traces (display only).
+- Methodology: [`docs/STATISTICAL_METHODOLOGY.md`](docs/STATISTICAL_METHODOLOGY.md).
+- Preserves v0.3 fixed-geometry and v0.4 independent-geometry ensembles.
+
+**Explicit non-claims:** diagnostics do not prove equilibrium, continuum limits, or statistical independence. Visual trace overlap does not prove convergence.
+
+**Earlier milestones**
+
+- **v0.4** — Independent geometry observatory (band-flip MH, iso-signature oracle).
+- **v0.3** — CDT ensemble engine (fixed-geometry spectral sampling).
+- **v0.2** — CDT ensemble / spectral engine foundations.
+- **v0.1** — Discrete geometry core + Observatory shell.
+
+---
+
+## Quick start
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Statistical multi-chain experiment:
+
+```python
+from spacetime.ensemble import StatisticalEnsembleConfig, run_statistical_ensemble
+
+cfg = StatisticalEnsembleConfig(
+    n_spatial=4, n_time=3, n_chains=2, master_seed=0,
+    n_steps=100, burn_in=20, thin=1,
+)
+result = run_statistical_ensemble(cfg)
+print(result.diagnostics["status"], result.canonical_fingerprint())
+```
+
+Observatory JS checks (also run in CI):
+
+```bash
+node --check site/js/stats.js
+node tests/test_stats_js_validate.mjs
+```
 
 ---
 
 ## License
 
-MIT (to be confirmed with the rest of the ecosystem).
+MIT

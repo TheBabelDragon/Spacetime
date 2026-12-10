@@ -1,9 +1,9 @@
 """Spacetime — Quantum Geometry & Gravity Research Engine.
 
-v0.3: CDT ensemble engine (reproducible multi-geometry experiments).
+v0.5: Statistical validation layer over independent 2D CDT geometry ensembles.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.5.0"
 
 from spacetime.geometry.complex import SimplicialComplex
 from spacetime.geometry.simplex import OrientedSimplex, VertexId
