@@ -23,22 +23,29 @@ With default ``S = kappa2 * N2`` and moves that preserve ``N2``, Delta S = 0.
 
 Canonical signature (allowed isomorphisms)
 ------------------------------------------
-Allowed vertex relabelings for ``iso_signature``:
+Allowed vertex relabelings for ``iso_signature`` (orientation-preserving):
 
 * Preserve the causal foliation (time index of every vertex fixed).
 * Act as the **same** cyclic spatial shift on every time slice
   (global spatial rotation of the cylinder/torus).
-* Optionally the global spatial reflection (orientation reversal on S^1),
-  applied consistently to every slice.
+* If ``periodic_time``: cyclic permutation of the band sequence
+  (time rotation of the torus).
 
-Relative (slice-dependent) spatial shifts are **not** isomorphisms: they
-change inter-slice incidence and are genuine geometric changes.
+Not allowed:
 
-``iso_signature`` evaluates band plaquette codes in coordinates, then
-minimizes over the global shift (and reflection). All bands are transformed
-by the **same** shift so relative alignment between bands is preserved.
-This is a verified canonical form for the restricted CDT representation
-under the group above — not a general simplicial-complex isomorphism test.
+* Independent (slice-dependent) spatial shifts — change inter-slice incidence.
+* Global spatial reflection / orientation reversal — oriented geometries
+  that differ by a mirror remain distinct.
+
+``iso_signature`` forms coordinate band plaquette codes and takes the
+lexicographically minimal image under the allowed group. Relative
+inter-band alignment is preserved because every band receives the same
+spatial shift.
+
+This is a canonical form for the restricted CDT band-code representation
+under that group. It is not a general abstract simplicial-complex
+isomorphism test. Completeness of band codes for the flip orbit is
+checked against an independent orbit-membership oracle in tests.
 """
 
 from __future__ import annotations
@@ -249,41 +256,41 @@ def _shift_bands(
 def _reflect_bands(
     bands: Tuple[Tuple[int, ...], ...]
 ) -> Tuple[Tuple[int, ...], ...]:
-    """Global spatial reflection: reverse plaquette order on every band."""
+    """Global spatial reflection of band codes (diagnostic; not an allowed iso)."""
     return tuple(tuple(reversed(b)) for b in bands)
 
 
 def iso_signature(tri: CDT2DTriangulation) -> str:
-    """Canonical signature under global spatial rotation and reflection.
+    """Canonical signature under orientation-preserving global spatial shifts.
 
     Allowed isomorphisms (explicit):
       - Preserve time labels (causal foliation).
       - Same cyclic spatial shift on every time slice.
-      - Optional global spatial reflection on every slice.
-      - If periodic_time: cyclic permutation of the band sequence.
+      - If ``periodic_time``: cyclic permutation of the band sequence.
 
-    Algorithm: form the tuple of coordinate band codes, then take the
-    lexicographically minimal image under all global shifts and the
-    reflection of those shifts. Relative inter-band alignment is preserved
-    because every band is shifted by the same amount.
+    Not allowed:
+      - Independent per-slice spatial shifts.
+      - Global spatial reflection / orientation reversal (oriented geometries
+        that differ by a mirror are kept distinct).
+
+    Algorithm: form the tuple of coordinate band codes; take the
+    lexicographically minimal image under all global spatial shifts
+    (and time-band rotations when periodic). Every band receives the same
+    spatial shift, so relative inter-band alignment is preserved.
     """
     cfg = tri.config
     raw = _raw_band_codes(tri)
     n = cfg.n_spatial
     candidates: List[Tuple[Tuple[int, ...], ...]] = []
 
-    def consider(bands: Tuple[Tuple[int, ...], ...]) -> None:
-        for s in range(max(n, 1)):
-            shifted = _shift_bands(bands, s)
-            if cfg.periodic_time and shifted:
-                m = len(shifted)
-                for t in range(m):
-                    candidates.append(shifted[t:] + shifted[:t])
-            else:
-                candidates.append(shifted)
-
-    consider(raw)
-    consider(_reflect_bands(raw))
+    for s in range(max(n, 1)):
+        shifted = _shift_bands(raw, s)
+        if cfg.periodic_time and shifted:
+            m = len(shifted)
+            for t in range(m):
+                candidates.append(shifted[t:] + shifted[:t])
+        else:
+            candidates.append(shifted)
 
     best = min(candidates) if candidates else raw
     payload = {
@@ -291,10 +298,32 @@ def iso_signature(tri: CDT2DTriangulation) -> str:
         "n_time": cfg.n_time,
         "periodic_time": cfg.periodic_time,
         "bands": [list(b) for b in best],
-        "iso_group": "foliation_preserving_global_spatial_shift_and_reflection",
+        "iso_group": "foliation_preserving_global_spatial_shift",
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def band_codes_equal_up_to_allowed_iso(
+    a: Tuple[Tuple[int, ...], ...],
+    b: Tuple[Tuple[int, ...], ...],
+    *,
+    periodic_time: bool,
+) -> bool:
+    """True iff band-code tuples lie in the same allowed-isomorphism orbit."""
+    if len(a) != len(b):
+        return False
+    n = len(a[0]) if a else 0
+    for s in range(max(n, 1)):
+        shifted = _shift_bands(a, s)
+        if periodic_time and shifted:
+            m = len(shifted)
+            for t in range(m):
+                if shifted[t:] + shifted[:t] == b:
+                    return True
+        elif shifted == b:
+            return True
+    return False
 
 
 def geometry_fingerprint(tri: CDT2DTriangulation) -> str:
