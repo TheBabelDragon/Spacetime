@@ -29,13 +29,17 @@ Two validity-preserving moves are defined:
 Invalid proposals (failing `validate_cdt2d`) are rejected and counted
 separately.
 
-### Detailed-balance assumptions
+### Proposal probabilities and detailed balance
 
-- The proposal kernel is designed to be symmetric on the discrete space of
-  fixed-(N, T, periodic) configurations reachable by these moves:
-  P(g → g') = P(g' → g).
-- Acceptance uses Metropolis–Hastings with the 2D Regge action:
-  accept with probability min(1, e^{-ΔS}).
+- At each step, with probability `shear_probability` propose a spatial shear;
+  otherwise propose a band flip.
+- **Shear:** pick slice `t` uniformly and nonzero shift `s` uniformly in
+  `{1,...,N-1}`. The reverse is `(t, N-s mod N)` with equal probability, so
+  `q(g→g') = q(g'→g)`.
+- **Band flip:** pick a legal plaquette uniformly. The flip is an involution
+  on that plaquette, so `q` is symmetric.
+- With symmetric `q`, Metropolis–Hastings reduces to acceptance probability
+  `min(1, exp(-ΔS))` under the 2D Regge action (Hastings ratio = 1).
 - **No claim** is made that a finite number of sweeps has equilibrated the
   chain, nor that successive samples are statistically independent without
   autocorrelation or effective-sample-size diagnostics.
@@ -44,10 +48,10 @@ Move statistics record `attempted`, `accepted`, `rejected`, and `invalid`.
 
 ## Observables
 
-- Spectral dimension D_s(σ) from primal-graph random-walk return
-  probabilities, identical estimator to v0.3.
+- Spectral dimension from primal-graph random-walk return probabilities
+  (identical estimator to v0.3).
 - Per-geometry measurements and ensemble aggregates (mean, variance,
-  stderr, CI95 under normal approximation when n_valid ≥ 2).
+  stderr, CI95 under normal approximation when `n_valid ≥ 2`).
 - Geometry fingerprints: SHA-256 of canonical triangulation JSON.
 - Distinction between geometry-to-geometry variation and diffusion-start
   variation is explicit in the experiment class and notes.
