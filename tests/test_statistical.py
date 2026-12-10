@@ -32,6 +32,51 @@ from spacetime.stats.diagnostics import (
 )
 
 
+def _lcg(seed: int, n: int) -> list[float]:
+    """Deterministic LCG in (0, 1) for reproducible reference sequences."""
+    x = seed % 2147483647
+    if x <= 0:
+        x = 1
+    out = []
+    for _ in range(n):
+        x = (1103515245 * x + 12345) % 2147483647
+        out.append(x / 2147483647.0)
+    return out
+
+
+def _ar1(seed: int, n: int, phi: float) -> list[float]:
+    """AR(1): x_t = phi * x_{t-1} + eps_t with centered unit-scale noise."""
+    eps = [e - 0.5 for e in _lcg(seed, n)]
+    x = [eps[0]]
+    for t in range(1, n):
+        x.append(phi * x[-1] + eps[t])
+    return x
+
+
+def _manual_biased_iact(series: list[float]) -> float:
+    """Independently recompute biased 1/n IACT with initial-positive truncation."""
+    n = len(series)
+    mu = sum(series) / n
+
+    def gamma(lag: int) -> float:
+        s = 0.0
+        for i in range(n - lag):
+            s += (series[i] - mu) * (series[i + lag] - mu)
+        return s / n
+
+    g0 = gamma(0)
+    if g0 <= 0:
+        return float("nan")
+    lag_sum = 0.0
+    max_lag = max(1, n // 4)
+    for lag in range(1, max_lag + 1):
+        rho = gamma(lag) / g0
+        if not math.isfinite(rho) or rho <= 0.0:
+            break
+        lag_sum += rho
+    return 1.0 + 2.0 * lag_sum
+
+
 def test_apply_burn_in_and_thin():
     series = list(range(20))
     assert apply_burn_in(series, burn_in=5, thin=1) == list(range(5, 20))
@@ -256,33 +301,47 @@ def test_nonconstant_primary_diagnostics():
         x = 0.7 * x + 0.3 * ((i * 17) % 11) / 11.0
         series.append(x)
     ac = estimate_integrated_autocorr_time(series)
-    # May be reliable or low-info depending on estimated tau
     assert ac.computable
     assert ac.tau_int is not None and ac.tau_int >= 1.0
 
 
 def test_iact_independent_reference():
-    series = [((i * 31) % 101) / 101.0 for i in range(100)]
+    """Seeded near-independent noise: IACT near 1, matches independent recomputation."""
+    series = _lcg(seed=42, n=200)
     ac = estimate_integrated_autocorr_time(series)
-    assert ac.reliable
+    manual = _manual_biased_iact(series)
+    assert ac.computable
     assert ac.tau_int is not None
-    assert 0.5 <= ac.tau_int <= 3.0
+    assert abs(ac.tau_int - manual) < 1e-9
     assert ac.n_over_tau is not None
+    assert ac.n_over_tau == pytest.approx(ac.n / ac.tau_int)
+    assert ac.tau_int < 5.0
+    if ac.n_over_tau >= MIN_N_OVER_TAU and ac.n >= MIN_RELIABLE_N:
+        assert ac.reliable
+        assert ac.reason == "ok"
 
 
 def test_iact_positively_correlated_reference():
-    x = [0.0]
-    for i in range(99):
-        x.append(0.8 * x[-1] + 0.2 * ((i * 13) % 7) / 7.0)
-    ac = estimate_integrated_autocorr_time(x)
+    """Strongly positively correlated AR(1): elevated tau_int, matches manual."""
+    series = _ar1(seed=7, n=300, phi=0.85)
+    ac = estimate_integrated_autocorr_time(series)
+    manual = _manual_biased_iact(series)
     assert ac.computable
-    assert ac.tau_int is not None and ac.tau_int > 1.5
+    assert ac.tau_int is not None
+    assert abs(ac.tau_int - manual) < 1e-9
+    assert ac.tau_int > 2.0
+    assert ac.n_over_tau is not None
 
 
 def test_iact_negatively_correlated_reference():
-    series = [1.0 if i % 2 == 0 else -1.0 for i in range(80)]
+    """Negatively correlated AR(1): tau_int matches independent recomputation."""
+    series = _ar1(seed=99, n=200, phi=-0.6)
     ac = estimate_integrated_autocorr_time(series)
-    assert ac.n == 80
+    manual = _manual_biased_iact(series)
+    assert ac.computable
+    assert ac.tau_int is not None
+    assert abs(ac.tau_int - manual) < 1e-9
+    assert ac.tau_int >= 1.0
 
 
 def test_iact_rejects_nonfinite():
@@ -329,17 +388,21 @@ def test_move_accounting_fields():
 
 
 def test_iact_low_information_despite_nominal_n():
-    x = [0.0]
-    for i in range(39):
-        x.append(0.95 * x[-1] + (0.1 if i % 2 == 0 else -0.05))
-    ac = estimate_integrated_autocorr_time(x)
+    """Fixture guaranteed n_over_tau < MIN_N_OVER_TAU → unreliable low-info."""
+    series = _ar1(seed=3, n=60, phi=0.99)
+    ac = estimate_integrated_autocorr_time(series)
     assert ac.n >= MIN_RELIABLE_N
     assert ac.computable is True
     assert ac.tau_int is not None
     assert ac.n_over_tau is not None
-    if ac.n_over_tau < MIN_N_OVER_TAU:
-        assert not ac.reliable
-        assert ac.reason == "low_information_relative_to_iact"
+    assert ac.n_over_tau < MIN_N_OVER_TAU, (
+        f"fixture n_over_tau={ac.n_over_tau} expected < {MIN_N_OVER_TAU}"
+    )
+    assert not ac.reliable
+    assert ac.reason == "low_information_relative_to_iact"
+    ess = estimate_ess(series)
+    assert not ess.reliable
+    assert ess.reason == "low_information_relative_to_iact"
 
 
 def test_split_rhat_identical_nonconstant_and_metadata():
