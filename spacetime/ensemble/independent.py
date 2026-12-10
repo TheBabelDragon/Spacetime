@@ -3,19 +3,25 @@
 Experiment class: ``independent_geometry_ensemble``
 
 Each geometry is produced by a seeded Markov chain starting from the flat
-cylinder/torus and applying validity-preserving moves (spatial shear and
-band flips). Spectral dimension is measured on each resulting geometry;
-ensemble aggregates report both geometry-to-geometry variation and
-(optional) diffusion-start variation within a geometry.
+cylinder/torus and applying validity-preserving **band-flip** moves only.
+Spectral dimension is measured on each resulting geometry; ensemble
+aggregates report geometry-to-geometry variation measured by isomorphism
+class (not mere vertex labeling).
 
 This is **distinct** from ``fixed_geometry_sampling_ensemble`` (v0.3), which
 uses identical combinatorics and varies only diffusion start vertices.
 
+Action
+------
+Uses ``regge_action_2d`` with ``ActionParameters`` defaults
+(S = kappa0 * chi + kappa2 * N2). Band flips preserve N2 and topology, so
+with default couplings Delta S = 0 and Metropolis-Hastings acceptance is
+governed by the proposal ratio |L(g)| / |L(g')|.
+
 Non-claims
 ----------
 - Samples are not asserted to be equilibrium draws without diagnostics.
-- Statistical independence of successive geometries is not claimed without
-  autocorrelation / effective-sample-size evidence.
+- Distinct isomorphism classes do not imply statistical independence.
 - No continuum-limit statement is made.
 """
 
@@ -39,6 +45,7 @@ from spacetime.models.cdt2d.triangulation import CDT2DConfig
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     geometry_fingerprint,
+    iso_signature,
 )
 
 
@@ -66,10 +73,9 @@ class IndependentEnsembleConfig:
     sigma_max: int = 20
     n_starts: int = 8
     n_sweeps: int = 50
-    shear_probability: float = 0.5
     schema_version: str = "independent-ensemble/v1"
-    algorithm_version: str = "cdt2d-moves+rw-primal/0.4.0"
-    engine_version: str = "0.4.0"
+    algorithm_version: str = "cdt2d-bandflip+rw-primal/0.4.1"
+    engine_version: str = "0.4.1"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -81,7 +87,6 @@ class IndependentEnsembleConfig:
             "sigma_max": self.sigma_max,
             "n_starts": self.n_starts,
             "n_sweeps": self.n_sweeps,
-            "shear_probability": self.shear_probability,
             "schema_version": self.schema_version,
             "algorithm_version": self.algorithm_version,
             "engine_version": self.engine_version,
@@ -104,8 +109,6 @@ def validate_independent_config(cfg: IndependentEnsembleConfig) -> IndependentEn
     _req("n_sweeps", cfg.n_sweeps, 0, 10_000)
     if not isinstance(cfg.periodic_time, bool):
         raise ValueError("periodic_time must be a boolean")
-    if not (0.0 <= cfg.shear_probability <= 1.0):
-        raise ValueError("shear_probability must be in [0, 1]")
     return cfg
 
 
@@ -114,6 +117,7 @@ class IndependentGeometryRecord:
     geometry_index: int
     seed: int
     fingerprint: str
+    iso_signature: str
     n0: int
     n2: int
     move_stats: dict
@@ -129,6 +133,7 @@ class IndependentGeometryRecord:
             "run_index": self.geometry_index,
             "seed": self.seed,
             "fingerprint": self.fingerprint,
+            "iso_signature": self.iso_signature,
             "n0": self.n0,
             "n2": self.n2,
             "move_stats": self.move_stats,
@@ -148,6 +153,7 @@ class IndependentEnsembleResult:
     P_ensemble: dict
     Ds_ensemble: dict
     distinct_fingerprints: int
+    distinct_iso_classes: int
     notes: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -162,6 +168,7 @@ class IndependentEnsembleResult:
                 "P_ensemble": self.P_ensemble,
                 "Ds_ensemble": self.Ds_ensemble,
                 "distinct_fingerprints": self.distinct_fingerprints,
+                "distinct_iso_classes": self.distinct_iso_classes,
                 "geometries": [g.to_dict() for g in self.geometries],
                 "runs": [g.to_dict() for g in self.geometries],
                 "n_geometries": len(self.geometries),
@@ -178,23 +185,19 @@ class IndependentEnsembleResult:
             "Ds_ensemble": {
                 k: self.Ds_ensemble[k]
                 for k in (
-                    "mean",
-                    "variance",
-                    "std",
-                    "stderr",
-                    "ci95_low",
-                    "ci95_high",
-                    "n_valid",
-                    "ci95_method",
+                    "mean", "variance", "std", "stderr",
+                    "ci95_low", "ci95_high", "n_valid", "ci95_method",
                 )
                 if k in self.Ds_ensemble
             },
             "distinct_fingerprints": self.distinct_fingerprints,
+            "distinct_iso_classes": self.distinct_iso_classes,
             "runs": [
                 {
                     "run_index": g.geometry_index,
                     "seed": g.seed,
                     "fingerprint": g.fingerprint,
+                    "iso_signature": g.iso_signature,
                     "n0": g.n0,
                     "n2": g.n2,
                     "move_stats": g.move_stats,
@@ -228,10 +231,10 @@ def run_independent_geometry(
         cdt_config=cdt,
         seed=seed,
         n_sweeps=cfg.n_sweeps,
-        shear_probability=cfg.shear_probability,
     )
     tri = sampler.sample_one()
     fp = geometry_fingerprint(tri)
+    iso = iso_signature(tri)
     edges = [(a, b) for a, b in tri.complex.edges()]
     adj = primal_adjacency_from_edges(edges)
     rng = Mulberry32(seed)
@@ -241,6 +244,7 @@ def run_independent_geometry(
         geometry_index=geometry_index,
         seed=seed,
         fingerprint=fp,
+        iso_signature=iso,
         n0=tri.complex.n_vertices(),
         n2=tri.complex.n_top_simplices(),
         move_stats=sampler.stats.to_dict(),
@@ -260,16 +264,19 @@ def run_independent_ensemble(
     if not geos:
         raise RuntimeError("no geometries produced")
     fps = {g.fingerprint for g in geos}
+    isos = {g.iso_signature for g in geos}
     notes = [
         "source=python authoritative engine",
         "experiment_class=independent_geometry_ensemble",
         "graph=primal (not dual)",
-        "geometry=Markov-evolved from flat cylinder/torus via shear + band-flip moves",
-        "variability=geometry-to-geometry connectivity differences are possible",
+        "geometry=Markov-evolved from flat cylinder/torus via band-flip moves only",
+        "shear=not used as geometry-generating move (diagnostic only)",
+        "diversity=report distinct_iso_classes (combinatorial); distinct_fingerprints may include label gauge",
+        "action=regge_action_2d with ActionParameters (default S=kappa2*N2)",
+        "MH=full ratio min(1, exp(-dS)*|L(g)|/|L(g')|)",
         "ci95=normal_approx_1.96_stderr across geometries (null when n_valid < 2)",
         "no equilibrium claim without autocorrelation diagnostics",
         "no continuum-limit claims",
-        "detailed balance assumed under symmetric proposals + Metropolis; not proven at finite sweeps",
     ]
     return IndependentEnsembleResult(
         config=cfg,
@@ -278,5 +285,6 @@ def run_independent_ensemble(
         P_ensemble=aggregate_series([g.P for g in geos]),
         Ds_ensemble=aggregate_series([list(g.Ds) for g in geos]),
         distinct_fingerprints=len(fps),
+        distinct_iso_classes=len(isos),
         notes=notes,
     )
