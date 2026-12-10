@@ -7,7 +7,7 @@ Authoritative path: **Python** (`spacetime.ensemble.independent`, `spacetime.sam
 | Class | Geometry | Variability |
 |-------|----------|-------------|
 | `fixed_geometry_sampling_ensemble` (v0.3) | Identical flat cylinder/torus | Diffusion start-vertex sampling only |
-| `independent_geometry_ensemble` (v0.4) | Band-flip Markov evolution | Connectivity by **isomorphism class** under the group below |
+| `independent_geometry_ensemble` (v0.4) | Band-flip Markov evolution | Connectivity classes under the band-code symmetry group below |
 
 ## Geometry-generating move
 
@@ -23,27 +23,27 @@ Action: `regge_action_2d`, S = κ₀ χ + κ₂ N₂ (default κ₀=0, κ₂=1).
 
 ## Allowed isomorphisms and `iso_signature`
 
-Explicit **orientation-preserving** group:
+Explicit **orientation-preserving** band-code symmetry group:
 
 1. Preserve causal foliation (time index of every vertex fixed).
 2. Apply the **same** cyclic spatial shift to every time slice.
 3. If `periodic_time`, cyclic permutation of the band sequence (time rotation).
 
-**Not** isomorphisms:
+**Not** included:
 
 - Independent (slice-dependent) spatial shifts.
 - Global spatial reflection / orientation reversal — oriented geometries that differ by a mirror remain distinct.
 
-Algorithm: form coordinate band plaquette codes; minimize lexicographically over global spatial shifts (and time-band rotations when periodic). Relative inter-band alignment is preserved.
+`iso_signature` is the SHA-256 of the lexicographically minimal band-code representative under that group. `distinct_iso_classes` counts equivalence classes under this **explicitly defined band-code symmetry group**, not unrestricted simplicial-complex isomorphism classes.
 
-Band codes determine triangulations on the band-flip orbit of the flat cylinder (tested via label fingerprints). `iso_signature` equality is checked against an independent orbit-membership oracle on enumerated small configurations (periodic and non-periodic). This is a canonical form under the group above for that representation — not a general abstract simplicial-complex isomorphism test.
+Tests compare `iso_signature` equality against an **independent triangulation-level oracle** that enumerates allowed vertex bijections and compares actual triangle sets (no band-code transforms). Band codes reconstruct the triangle set on the flip orbit of the flat cylinder (tested).
 
 ## Diversity metrics
 
 | Metric | Meaning |
 |--------|---------|
 | `distinct_fingerprints` | Label-dependent serialization hashes |
-| `distinct_iso_classes` | Distinct `iso_signature` values under the allowed group |
+| `distinct_iso_classes` | Distinct `iso_signature` values under the band-code symmetry group |
 
 ## Non-claims
 
