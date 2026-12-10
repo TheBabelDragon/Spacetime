@@ -11,7 +11,7 @@ from typing import Any, Dict, Literal
 
 SCHEMA_VERSION = "ensemble/v1"
 ALGORITHM_VERSION = "cdt2d-flat+rw-primal/0.3.0"
-ENGINE_VERSION = "0.3.0"
+ENGINE_VERSION = "0.4.0"
 
 LIMITS = {
     "n_spatial": (3, 64),

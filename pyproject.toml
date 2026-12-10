@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spacetime"
-version = "0.3.0"
-description = "Quantum Geometry & Gravity Research Engine — CDT ensemble experiments"
+version = "0.4.0"
+description = "Quantum Geometry & Gravity Research Engine — Independent CDT geometry ensembles and Observatory"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
