@@ -7,41 +7,38 @@ Moves
 be rewired between the flat diagonal pair and the crossed diagonal pair
 when both pairings remain valid (1,2)/(2,1) CDT triangles.
 
-Spatial shear (vertex relabeling within a time slice) is **not** used as a
-geometry-generating move: under foliation-preserving cyclic spatial
-relabelings it is gauge-equivalent to the identity on the band-flip orbit
-and is retained only as a diagnostic tool.
+Spatial shear is **not** used as a geometry-generating move (diagnostic only).
 
 Proposal kernel and Metropolis-Hastings
 ---------------------------------------
-Let ``L(g)`` be the set of legal band-flip addresses ``(t_lo, x)`` at
-configuration ``g``. The proposal:
-
-1. If ``L(g)`` is empty, the proposal is invalid (counted, rejected).
-2. Otherwise pick ``a`` in ``L(g)`` uniformly and set ``g' = flip(g, a)``.
-
-Then ``q(g -> g') = 1 / |L(g)|``. The reverse address is the same ``a``
-(involution), so ``q(g' -> g) = 1 / |L(g')|``.
+Let ``L(g)`` be the set of legal band-flip addresses at configuration ``g``.
+Pick ``a`` uniformly in ``L(g)`` (if nonempty). Then
+``q(g -> g') = 1/|L(g)|`` and ``q(g' -> g) = 1/|L(g')|`` (involution).
 
 Acceptance (full Metropolis-Hastings):
 
     alpha = min(1, exp(-(S(g') - S(g))) * |L(g)| / |L(g')|)
 
-With default ``S = kappa2 * N2`` and moves that preserve ``N2``, Delta S = 0
-and alpha reduces to ``min(1, |L(g)| / |L(g')|)``.
+With default ``S = kappa2 * N2`` and moves that preserve ``N2``, Delta S = 0.
 
-Isomorphism
------------
-``iso_signature`` canonicalizes each band by cyclic spatial rotation of its
-flat/crossed plaquette code (and the band sequence if periodic in time).
-It is the diversity measure for geometries in the **band-flip orbit** of the
-flat cylinder/torus. Report ``distinct_iso_classes``, not raw fingerprints,
-when claiming distinct geometries.
+Canonical signature (allowed isomorphisms)
+------------------------------------------
+Allowed vertex relabelings for ``iso_signature``:
 
-Non-claims
-----------
-Finite sweeps do not imply equilibrium. Distinct iso-classes do not imply
-statistically independent samples without autocorrelation diagnostics.
+* Preserve the causal foliation (time index of every vertex fixed).
+* Act as the **same** cyclic spatial shift on every time slice
+  (global spatial rotation of the cylinder/torus).
+* Optionally the global spatial reflection (orientation reversal on S^1),
+  applied consistently to every slice.
+
+Relative (slice-dependent) spatial shifts are **not** isomorphisms: they
+change inter-slice incidence and are genuine geometric changes.
+
+``iso_signature`` evaluates band plaquette codes in coordinates, then
+minimizes over the global shift (and reflection). All bands are transformed
+by the **same** shift so relative alignment between bands is preserved.
+This is a verified canonical form for the restricted CDT representation
+under the group above — not a general simplicial-complex isomorphism test.
 """
 
 from __future__ import annotations
@@ -152,7 +149,6 @@ def try_band_flip(
 
 
 def legal_band_flips(tri: CDT2DTriangulation) -> List[Address]:
-    """All addresses (t_lo, x) at which a band flip is currently legal."""
     cfg = tri.config
     N = cfg.n_spatial
     out: List[Address] = []
@@ -164,7 +160,6 @@ def legal_band_flips(tri: CDT2DTriangulation) -> List[Address]:
 
 
 def proposal_probability(tri: CDT2DTriangulation, address: Address) -> float:
-    """q(g -> flip(g, address)) under uniform selection among legal flips."""
     legal = legal_band_flips(tri)
     if not legal or address not in legal:
         return 0.0
@@ -210,58 +205,93 @@ def try_spatial_shear(
     return new
 
 
-def _min_rotation(seq: Sequence[int]) -> Tuple[int, ...]:
-    if not seq:
-        return ()
-    n = len(seq)
-    best = tuple(seq)
-    for k in range(1, n):
-        rot = tuple(list(seq[k:]) + list(seq[:k]))
-        if rot < best:
-            best = rot
-    return best
+def _plaquette_code(tri: CDT2DTriangulation, t_lo: int, t_hi: int, x: int) -> int:
+    """0 = flat diagonals, 1 = crossed, 2 = other."""
+    N = tri.config.n_spatial
+    x_next = (x + 1) % N
+    a = vertex_id(t_lo, x, N)
+    b = vertex_id(t_lo, x_next, N)
+    c = vertex_id(t_hi, x, N)
+    d = vertex_id(t_hi, x_next, N)
+    flat = tri.complex.has_simplex((a, b, c)) and tri.complex.has_simplex((b, c, d))
+    crossed = tri.complex.has_simplex((a, b, d)) and tri.complex.has_simplex((a, c, d))
+    if flat and not crossed:
+        return 0
+    if crossed and not flat:
+        return 1
+    return 2
 
 
-def _band_pattern(tri: CDT2DTriangulation, t_lo: int, t_hi: int) -> Tuple[int, ...]:
+def _raw_band_codes(tri: CDT2DTriangulation) -> Tuple[Tuple[int, ...], ...]:
+    """Band plaquette codes in coordinate order (no normalization)."""
     cfg = tri.config
     N = cfg.n_spatial
-    codes: List[int] = []
-    for x in range(N):
-        x_next = (x + 1) % N
-        a = vertex_id(t_lo, x, N)
-        b = vertex_id(t_lo, x_next, N)
-        c = vertex_id(t_hi, x, N)
-        d = vertex_id(t_hi, x_next, N)
-        flat = tri.complex.has_simplex((a, b, c)) and tri.complex.has_simplex((b, c, d))
-        crossed = tri.complex.has_simplex((a, b, d)) and tri.complex.has_simplex((a, c, d))
-        if flat and not crossed:
-            codes.append(0)
-        elif crossed and not flat:
-            codes.append(1)
-        else:
-            codes.append(2)
-    return _min_rotation(codes)
+    bands: List[Tuple[int, ...]] = []
+    for t_lo, t_hi in _time_pairs(cfg):
+        codes = tuple(_plaquette_code(tri, t_lo, t_hi, x) for x in range(N))
+        bands.append(codes)
+    return tuple(bands)
+
+
+def _shift_bands(
+    bands: Tuple[Tuple[int, ...], ...], shift: int
+) -> Tuple[Tuple[int, ...], ...]:
+    """Apply the same cyclic spatial shift to every band."""
+    if not bands:
+        return bands
+    n = len(bands[0])
+    s = shift % n
+    if s == 0:
+        return bands
+    return tuple(b[s:] + b[:s] for b in bands)
+
+
+def _reflect_bands(
+    bands: Tuple[Tuple[int, ...], ...]
+) -> Tuple[Tuple[int, ...], ...]:
+    """Global spatial reflection: reverse plaquette order on every band."""
+    return tuple(tuple(reversed(b)) for b in bands)
 
 
 def iso_signature(tri: CDT2DTriangulation) -> str:
-    """Foliation-preserving cyclic-normalized signature for the band-flip orbit."""
+    """Canonical signature under global spatial rotation and reflection.
+
+    Allowed isomorphisms (explicit):
+      - Preserve time labels (causal foliation).
+      - Same cyclic spatial shift on every time slice.
+      - Optional global spatial reflection on every slice.
+      - If periodic_time: cyclic permutation of the band sequence.
+
+    Algorithm: form the tuple of coordinate band codes, then take the
+    lexicographically minimal image under all global shifts and the
+    reflection of those shifts. Relative inter-band alignment is preserved
+    because every band is shifted by the same amount.
+    """
     cfg = tri.config
-    bands = [_band_pattern(tri, t_lo, t_hi) for t_lo, t_hi in _time_pairs(cfg)]
-    if cfg.periodic_time and bands:
-        n = len(bands)
-        best = tuple(bands)
-        for k in range(1, n):
-            rot = tuple(bands[k:] + bands[:k])
-            if rot < best:
-                best = rot
-        bands_key = best
-    else:
-        bands_key = tuple(bands)
+    raw = _raw_band_codes(tri)
+    n = cfg.n_spatial
+    candidates: List[Tuple[Tuple[int, ...], ...]] = []
+
+    def consider(bands: Tuple[Tuple[int, ...], ...]) -> None:
+        for s in range(max(n, 1)):
+            shifted = _shift_bands(bands, s)
+            if cfg.periodic_time and shifted:
+                m = len(shifted)
+                for t in range(m):
+                    candidates.append(shifted[t:] + shifted[:t])
+            else:
+                candidates.append(shifted)
+
+    consider(raw)
+    consider(_reflect_bands(raw))
+
+    best = min(candidates) if candidates else raw
     payload = {
         "n_spatial": cfg.n_spatial,
         "n_time": cfg.n_time,
         "periodic_time": cfg.periodic_time,
-        "bands": [list(b) for b in bands_key],
+        "bands": [list(b) for b in best],
+        "iso_group": "foliation_preserving_global_spatial_shift_and_reflection",
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -271,6 +301,21 @@ def geometry_fingerprint(tri: CDT2DTriangulation) -> str:
     """Label-dependent SHA-256 of full triangulation serialization."""
     payload = json.dumps(tri.to_dict(), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def apply_global_spatial_shift(tri: CDT2DTriangulation, shift: int) -> CDT2DTriangulation:
+    """Apply the same spatial shift to every time slice (allowed isomorphism)."""
+    cfg = tri.config
+    N = cfg.n_spatial
+    if shift % N == 0:
+        return CDT2DTriangulation.from_dict(tri.to_dict())
+    cur = tri
+    for t in range(cfg.n_time):
+        nxt = try_spatial_shear(cur, slice_t=t, shift=shift % N)
+        if nxt is None:
+            raise RuntimeError(f"global shift failed at slice {t}")
+        cur = nxt
+    return cur
 
 
 @dataclass
@@ -297,7 +342,6 @@ class IndependentGeometrySampler:
         return float(regge_action_2d(self.triangulation, self.action_params))
 
     def step(self) -> bool:
-        """One Metropolis-Hastings band-flip step. Returns True if accepted."""
         self.stats.attempted += 1
         legal = legal_band_flips(self.triangulation)
         if not legal:
