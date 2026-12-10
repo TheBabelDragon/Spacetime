@@ -5,6 +5,9 @@ from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     MoveStats,
     geometry_fingerprint,
+    iso_signature,
+    legal_band_flips,
+    proposal_probability,
     try_band_flip,
     try_spatial_shear,
 )
@@ -16,6 +19,9 @@ __all__ = [
     "IndependentGeometrySampler",
     "MoveStats",
     "geometry_fingerprint",
+    "iso_signature",
+    "legal_band_flips",
+    "proposal_probability",
     "try_band_flip",
     "try_spatial_shear",
 ]
