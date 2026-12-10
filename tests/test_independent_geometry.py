@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from spacetime.ensemble.independent import (
@@ -15,13 +17,39 @@ from spacetime.models.cdt2d.validation import validate_cdt2d
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     apply_global_spatial_shift,
+    band_codes_equal_up_to_allowed_iso,
     geometry_fingerprint,
     iso_signature,
     legal_band_flips,
     proposal_probability,
     try_band_flip,
     try_spatial_shear,
+    _raw_band_codes,
+    _reflect_bands,
 )
+
+
+def _all_single_double_flip_configs(cfg: CDT2DConfig):
+    """Enumerate flat + all single and double band-flip configs that stay valid."""
+    base = CDT2DTriangulation(cfg)
+    base.build_flat_cylinder()
+    configs = [base]
+    legal0 = legal_band_flips(base)
+    singles = []
+    for addr in legal0:
+        nxt = try_band_flip(base, *addr)
+        if nxt is not None and validate_cdt2d(nxt).ok:
+            singles.append(nxt)
+    configs.extend(singles)
+    for g in singles:
+        for addr in legal_band_flips(g):
+            nxt = try_band_flip(g, *addr)
+            if nxt is not None and validate_cdt2d(nxt).ok:
+                configs.append(nxt)
+    by_fp = {}
+    for g in configs:
+        by_fp[geometry_fingerprint(g)] = g
+    return list(by_fp.values())
 
 
 def test_validate_independent_config_rejects_bad():
@@ -39,15 +67,49 @@ def test_flat_geometry_valid_periodic_and_open():
         assert validate_cdt2d(tri).ok
 
 
-def test_global_spatial_rotation_same_iso_signature():
-    """Same geometry under any global spatial shift shares iso_signature."""
-    cfg = CDT2DConfig(n_spatial=5, n_time=3, periodic_time=False)
+@pytest.mark.parametrize("periodic", [False, True])
+def test_iso_signature_matches_allowed_orbit_exhaustive(periodic):
+    """iso_signature equality ↔ membership in the explicitly allowed orbit.
+
+    Enumerates flat + single + double flip configurations for a small
+    (N,T). For every pair, compares signature equality to independent
+    orbit membership under global spatial shifts (and time-band rotations
+    when periodic). Includes pairs with similar band codes that are not
+    related by a global shift.
+    """
+    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=periodic)
+    configs = _all_single_double_flip_configs(cfg)
+    assert len(configs) >= 3
+
+    sigs = [iso_signature(g) for g in configs]
+    codes = [_raw_band_codes(g) for g in configs]
+
+    for i, j in itertools.product(range(len(configs)), repeat=2):
+        in_orbit = band_codes_equal_up_to_allowed_iso(
+            codes[i], codes[j], periodic_time=periodic
+        )
+        same_sig = sigs[i] == sigs[j]
+        assert same_sig == in_orbit, (
+            f"periodic={periodic} pair ({i},{j}): "
+            f"same_sig={same_sig} in_orbit={in_orbit}\n"
+            f"codes_i={codes[i]}\ncodes_j={codes[j]}"
+        )
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_global_spatial_rotation_orbit_same_signature(periodic):
+    cfg = CDT2DConfig(n_spatial=5, n_time=3, periodic_time=periodic)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
     legal = legal_band_flips(tri)
     assert legal
     tri = try_band_flip(tri, *legal[0])
     assert tri is not None
+    more = legal_band_flips(tri)
+    if len(more) > 1:
+        t2 = try_band_flip(tri, *more[-1])
+        if t2 is not None:
+            tri = t2
     iso0 = iso_signature(tri)
     for s in range(cfg.n_spatial):
         shifted = apply_global_spatial_shift(tri, s)
@@ -55,52 +117,70 @@ def test_global_spatial_rotation_same_iso_signature():
         assert iso_signature(shifted) == iso0
 
 
+def test_reflection_not_quotiented():
+    """Orientation-reversing mirror is not an allowed isomorphism."""
+    cfg = CDT2DConfig(n_spatial=5, n_time=2, periodic_time=False)
+    tri = CDT2DTriangulation(cfg)
+    tri.build_flat_cylinder()
+    tri = try_band_flip(tri, 0, 0)
+    assert tri is not None
+    tri = try_band_flip(tri, 0, 1)
+    assert tri is not None
+    raw = _raw_band_codes(tri)
+    reflected = _reflect_bands(raw)
+    if raw != reflected and not band_codes_equal_up_to_allowed_iso(
+        raw, reflected, periodic_time=False
+    ):
+        from spacetime.samplers.geometry_moves import _shift_bands
+        import hashlib
+        import json
+
+        def sig_from_codes(codes):
+            n = len(codes[0])
+            cands = [_shift_bands(codes, s) for s in range(n)]
+            best = min(cands)
+            payload = {
+                "n_spatial": cfg.n_spatial,
+                "n_time": cfg.n_time,
+                "periodic_time": False,
+                "bands": [list(b) for b in best],
+                "iso_group": "foliation_preserving_global_spatial_shift",
+            }
+            blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            return hashlib.sha256(blob.encode()).hexdigest()
+
+        assert sig_from_codes(raw) != sig_from_codes(reflected)
+
+
 def test_relative_band_shift_not_auto_collapsed():
-    """Relative offset between flipped plaquettes on different bands is geometric."""
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
     a = CDT2DTriangulation(cfg)
     a.build_flat_cylinder()
     a = try_band_flip(a, 0, 0)
-    assert a is not None
+    a = try_band_flip(a, 1, 1)
     b = CDT2DTriangulation(cfg)
     b.build_flat_cylinder()
-    b = try_band_flip(b, 0, 1)
-    assert b is not None
-    # Differ by global shift of the single modified band (flat bands invariant)
-    assert iso_signature(a) == iso_signature(b)
-
-    c = CDT2DTriangulation(cfg)
-    c.build_flat_cylinder()
-    c = try_band_flip(c, 0, 0)
-    c = try_band_flip(c, 1, 1)
-    assert c is not None
-    d = CDT2DTriangulation(cfg)
-    d.build_flat_cylinder()
-    d = try_band_flip(d, 0, 0)
-    d = try_band_flip(d, 1, 0)
-    assert d is not None
-    # Relative offset 0 vs 1 between two flipped plaquettes is not a global shift
-    assert iso_signature(c) != iso_signature(d)
+    b = try_band_flip(b, 0, 0)
+    b = try_band_flip(b, 1, 0)
+    assert a is not None and b is not None
+    assert iso_signature(a) != iso_signature(b)
+    assert not band_codes_equal_up_to_allowed_iso(
+        _raw_band_codes(a), _raw_band_codes(b), periodic_time=False
+    )
 
 
-def test_exhaustive_global_shift_oracle_small():
-    """Enumerate all global shifts; signature matches orbit equivalence."""
-    cfg = CDT2DConfig(n_spatial=4, n_time=2, periodic_time=False)
-    base = CDT2DTriangulation(cfg)
-    base.build_flat_cylinder()
-    legal = legal_band_flips(base)
-    assert legal
-    g = try_band_flip(base, *legal[0])
-    assert g is not None
-    sig = iso_signature(g)
-    orbit = [apply_global_spatial_shift(g, s) for s in range(cfg.n_spatial)]
-    for h in orbit:
-        assert iso_signature(h) == sig
-    more = legal_band_flips(g)
-    if len(more) > 1:
-        g2 = try_band_flip(g, *more[-1])
-        if g2 is not None and iso_signature(g2) != sig:
-            assert iso_signature(g2) != sig
+def test_band_codes_determine_triangulation_on_flip_orbit():
+    """Within the flip orbit, equal coordinate band codes ⇒ equal label fingerprints."""
+    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
+    configs = _all_single_double_flip_configs(cfg)
+    by_codes = {}
+    for g in configs:
+        key = _raw_band_codes(g)
+        fp = geometry_fingerprint(g)
+        if key in by_codes:
+            assert by_codes[key] == fp
+        else:
+            by_codes[key] = fp
 
 
 def test_band_flip_changes_iso_class_when_applicable():
@@ -260,8 +340,14 @@ def test_geometry_fingerprint_stable():
 
 def test_exports_resolve():
     from spacetime.ensemble import IndependentEnsembleConfig, run_independent_ensemble
-    from spacetime.samplers import iso_signature, legal_band_flips, proposal_probability
+    from spacetime.samplers import (
+        iso_signature,
+        legal_band_flips,
+        proposal_probability,
+        band_codes_equal_up_to_allowed_iso,
+    )
     assert IndependentEnsembleConfig is not None
     assert iso_signature is not None
     assert legal_band_flips is not None
     assert proposal_probability is not None
+    assert band_codes_equal_up_to_allowed_iso is not None

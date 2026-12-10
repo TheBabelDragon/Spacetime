@@ -23,18 +23,20 @@ Action: `regge_action_2d`, S = κ₀ χ + κ₂ N₂ (default κ₀=0, κ₂=1).
 
 ## Allowed isomorphisms and `iso_signature`
 
-Explicit group used for canonicalization:
+Explicit **orientation-preserving** group:
 
 1. Preserve causal foliation (time index of every vertex fixed).
 2. Apply the **same** cyclic spatial shift to every time slice.
-3. Optionally apply a global spatial reflection to every slice.
-4. If `periodic_time`, cyclic permutation of the band sequence (time rotation of the torus).
+3. If `periodic_time`, cyclic permutation of the band sequence (time rotation).
 
-**Not** isomorphisms: independent (slice-dependent) spatial shifts — these change inter-slice incidence.
+**Not** isomorphisms:
 
-Algorithm: form coordinate band plaquette codes; minimize lexicographically over all global shifts and the reflection of those shifts (and time rotations when periodic). Relative inter-band alignment is preserved because every band receives the same spatial shift.
+- Independent (slice-dependent) spatial shifts.
+- Global spatial reflection / orientation reversal — oriented geometries that differ by a mirror remain distinct.
 
-This is a verified canonical form for this restricted CDT representation under the group above — not a general abstract simplicial-complex isomorphism test.
+Algorithm: form coordinate band plaquette codes; minimize lexicographically over global spatial shifts (and time-band rotations when periodic). Relative inter-band alignment is preserved.
+
+Band codes determine triangulations on the band-flip orbit of the flat cylinder (tested via label fingerprints). `iso_signature` equality is checked against an independent orbit-membership oracle on enumerated small configurations (periodic and non-periodic). This is a canonical form under the group above for that representation — not a general abstract simplicial-complex isomorphism test.
 
 ## Diversity metrics
 
