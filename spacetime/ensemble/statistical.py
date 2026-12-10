@@ -62,8 +62,7 @@ class StatisticalEnsembleConfig:
     n_steps: int = 100
     burn_in: int = 20
     thin: int = 1
-    # Primary numeric series used for IACT / ESS / R-hat (must be numeric obs)
-    primary_observable: str = "triangle_count"
+    primary_observable: str = "crossed_plaquette_fraction"
     schema_version: str = "statistical-ensemble/v1"
     algorithm_version: str = "cdt2d-bandflip+stats/0.5.0"
     engine_version: str = "0.5.0"
@@ -181,6 +180,11 @@ def run_statistical_chain(
     cfg: StatisticalEnsembleConfig,
     chain_id: int,
 ) -> ChainRecord:
+    """Run one chain: record n_steps states (1 initial + n_steps-1 updates).
+
+    n_recorded_states = n_steps; n_attempted_updates = n_steps - 1.
+    invalid proposals are counted inside rejected (accepted + rejected == attempted).
+    """
     seed = geometry_seed(cfg.master_seed, chain_id)
     cdt = CDT2DConfig(
         n_spatial=cfg.n_spatial,
@@ -192,7 +196,6 @@ def run_statistical_chain(
         seed=seed,
         n_sweeps=0,
     )
-    # Record initial geometry, then take n_steps MH updates
     raw_traces: Dict[str, List[Any]] = {}
     primary: List[float] = []
     iso_sigs: List[str] = []
@@ -210,7 +213,8 @@ def run_statistical_chain(
         iso_sigs.append(str(m["by_name"].get("iso_signature", "")))
 
     _record(sampler.triangulation)
-    for _ in range(cfg.n_steps - 1):
+    n_attempted_updates = cfg.n_steps - 1
+    for _ in range(n_attempted_updates):
         sampler.step()
         _record(sampler.triangulation)
 
@@ -219,11 +223,17 @@ def run_statistical_chain(
     retained_traces: Dict[str, List[Any]] = {
         k: apply_burn_in(v, cfg.burn_in, cfg.thin) for k, v in raw_traces.items()
     }
+    move_stats = sampler.stats.to_dict()
+    move_stats["n_recorded_states"] = len(primary)
+    move_stats["n_attempted_updates"] = n_attempted_updates
+    move_stats["note"] = (
+        "accepted + rejected == attempted; invalid is a subset of rejected"
+    )
     return ChainRecord(
         chain_id=chain_id,
         seed=seed,
         n_steps=cfg.n_steps,
-        move_stats=sampler.stats.to_dict(),
+        move_stats=move_stats,
         raw_primary=primary,
         retained_primary=retained_primary,
         raw_iso_signatures=iso_sigs,
@@ -247,7 +257,6 @@ def run_statistical_ensemble(
         )
         for c in chains
     ]
-    # multi_chain_diagnostics expects raw series and applies burn-in itself
     diag = multi_chain_diagnostics(
         [c.raw_primary for c in chains],
         seeds=[c.seed for c in chains],
@@ -255,16 +264,13 @@ def run_statistical_ensemble(
         burn_in=cfg.burn_in,
         thin=cfg.thin,
     )
-    # Aggregate retained numeric traces across chains for summaries
     merged_retained: Dict[str, List[float]] = {}
     all_iso: List[str] = []
     for c in chains:
         all_iso.extend(c.retained_iso_signatures)
         for name, series in c.retained_traces.items():
             if series and isinstance(series[0], (int, float)):
-                merged_retained.setdefault(name, []).extend(
-                    float(v) for v in series
-                )
+                merged_retained.setdefault(name, []).extend(float(v) for v in series)
     summaries = summarize_observable_traces(merged_retained)
     notes = [
         "source=python authoritative engine",
@@ -274,6 +280,7 @@ def run_statistical_ensemble(
         "no equilibrium claim",
         "no continuum-limit claims",
         "raw_vs_retained samples distinguished",
+        "primary_default=crossed_plaquette_fraction",
     ]
     return StatisticalEnsembleResult(
         config=cfg,
