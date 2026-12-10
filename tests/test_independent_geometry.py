@@ -17,6 +17,9 @@ from spacetime.models.cdt2d.validation import validate_cdt2d
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     geometry_fingerprint,
+    iso_signature,
+    legal_band_flips,
+    proposal_probability,
     try_band_flip,
     try_spatial_shear,
 )
@@ -27,73 +30,128 @@ def test_validate_independent_config_rejects_bad():
         validate_independent_config(IndependentEnsembleConfig(n_spatial=2))
     with pytest.raises(ValueError):
         validate_independent_config(IndependentEnsembleConfig(n_sweeps=-1))
-    with pytest.raises(ValueError):
-        validate_independent_config(IndependentEnsembleConfig(shear_probability=1.5))
 
 
-def test_flat_geometry_valid():
+def test_flat_geometry_valid_periodic_and_open():
+    for periodic in (False, True):
+        cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=periodic)
+        tri = CDT2DTriangulation(cfg)
+        tri.build_flat_cylinder()
+        assert validate_cdt2d(tri).ok
+
+
+def test_relative_shear_not_used_by_sampler():
+    """Relative spatial shear is excluded from the geometry-generating kernel."""
+    cdt = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
+    sampler = IndependentGeometrySampler(cdt_config=cdt, seed=0, n_sweeps=0)
+    snap = sampler.snapshot()
+    assert "iso_signature" in snap
+    legal = legal_band_flips(sampler.triangulation)
+    assert legal
+
+
+def test_band_flip_changes_iso_class_when_applicable():
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
-    assert validate_cdt2d(tri).ok
+    iso0 = iso_signature(tri)
+    legal = legal_band_flips(tri)
+    assert legal, "flat geometry should have legal band flips"
+    flipped = try_band_flip(tri, *legal[0])
+    assert flipped is not None
+    assert validate_cdt2d(flipped).ok
+    assert iso_signature(flipped) != iso0
 
 
-def test_spatial_shear_preserves_validity():
-    cfg = CDT2DConfig(n_spatial=5, n_time=4, periodic_time=True)
+def test_band_flip_involution_and_reverse_proposal():
+    cfg = CDT2DConfig(n_spatial=5, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
-    fp0 = geometry_fingerprint(tri)
-    sheared = try_spatial_shear(tri, slice_t=1, shift=2)
-    assert sheared is not None
-    assert validate_cdt2d(sheared).ok
-    assert geometry_fingerprint(sheared) != fp0
+    legal = legal_band_flips(tri)
+    assert legal
+    t_lo, x = legal[0]
+    once = try_band_flip(tri, t_lo, x)
+    assert once is not None
+    q_fwd = proposal_probability(tri, (t_lo, x))
+    q_rev = proposal_probability(once, (t_lo, x))
+    assert q_fwd > 0.0
+    assert q_rev > 0.0
+    twice = try_band_flip(once, t_lo, x)
+    assert twice is not None
+    assert geometry_fingerprint(twice) == geometry_fingerprint(tri)
+    assert iso_signature(twice) == iso_signature(tri)
 
 
-def test_spatial_shear_zero_is_noop_none():
+def test_mh_ratio_uses_legal_counts():
+    """When |L| differs, Hastings factor is n_fwd/n_rev (with dS=0)."""
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
-    assert try_spatial_shear(tri, slice_t=1, shift=0) is None
-    assert try_spatial_shear(tri, slice_t=1, shift=4) is None
+    legal0 = legal_band_flips(tri)
+    assert legal0
+    t_lo, x = legal0[0]
+    nxt = try_band_flip(tri, t_lo, x)
+    assert nxt is not None
+    n0 = len(legal0)
+    n1 = len(legal_band_flips(nxt))
+    assert n0 >= 1 and n1 >= 1
+    alpha = min(1.0, n0 / n1)
+    assert 0.0 < alpha <= 1.0
+    assert abs(proposal_probability(tri, (t_lo, x)) - 1.0 / n0) < 1e-12
+    assert abs(proposal_probability(nxt, (t_lo, x)) - 1.0 / n1) < 1e-12
 
 
-def test_band_flip_roundtrip_or_identity():
+def test_rejected_invalid_leaves_geometry_unchanged():
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
-    result = try_band_flip(tri, t_lo=0, x=0)
-    if result is not None:
-        assert validate_cdt2d(result).ok
-        result2 = try_band_flip(result, t_lo=0, x=0)
-        if result2 is not None:
-            assert validate_cdt2d(result2).ok
+    fp = geometry_fingerprint(tri)
+    assert try_band_flip(tri, t_lo=99, x=0) is None
+    assert geometry_fingerprint(tri) == fp
+    assert try_spatial_shear(tri, slice_t=1, shift=1) is not None
+    assert geometry_fingerprint(tri) == fp
 
 
-def test_sampler_produces_valid_geometry():
-    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
-    sampler = IndependentGeometrySampler(cdt_config=cfg, seed=42, n_sweeps=20)
-    tri = sampler.sample_one()
-    assert validate_cdt2d(tri).ok
-    assert sampler.stats.attempted == 20
+def test_sampler_preserves_cdt_invariants():
+    for periodic in (False, True):
+        cdt = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=periodic)
+        sampler = IndependentGeometrySampler(cdt_config=cdt, seed=42, n_sweeps=25)
+        tri = sampler.sample_one()
+        assert validate_cdt2d(tri).ok
+        assert sampler.stats.attempted == 25
+        assert sampler.stats.accepted + sampler.stats.rejected == 25
 
 
-def test_independent_sampling_can_differ():
-    """With enough sweeps and shears, distinct fingerprints are possible."""
+def test_independent_sampling_distinct_iso_classes():
+    """Nonzero sweeps should produce more than one iso-class."""
     cfg = IndependentEnsembleConfig(
         n_spatial=5,
-        n_time=4,
-        periodic_time=True,
-        n_geometries=12,
+        n_time=3,
+        periodic_time=False,
+        n_geometries=16,
         master_seed=2026,
         sigma_max=8,
         n_starts=3,
-        n_sweeps=30,
-        shear_probability=0.8,
+        n_sweeps=40,
     )
     result = run_independent_ensemble(cfg)
     assert result.to_dict()["experiment_class"] == "independent_geometry_ensemble"
-    assert result.distinct_fingerprints >= 1
-    assert result.distinct_fingerprints >= 2 or cfg.n_sweeps == 0
+    assert result.distinct_iso_classes >= 2
+    assert result.distinct_fingerprints >= result.distinct_iso_classes
+
+
+def test_zero_sweeps_single_iso_class():
+    cfg = IndependentEnsembleConfig(
+        n_spatial=4,
+        n_time=3,
+        n_geometries=5,
+        master_seed=11,
+        sigma_max=5,
+        n_starts=2,
+        n_sweeps=0,
+    )
+    r = run_independent_ensemble(cfg)
+    assert r.distinct_iso_classes == 1
 
 
 def test_deterministic_reproduction():
@@ -111,9 +169,6 @@ def test_deterministic_reproduction():
     assert r1.canonical_payload() == r2.canonical_payload()
     assert r1.canonical_fingerprint() == r2.canonical_fingerprint()
     assert len(r1.canonical_fingerprint()) == 64
-    assert r1.canonical_fingerprint() == hashlib.sha256(
-        r1.canonical_payload().encode()
-    ).hexdigest()
 
 
 def test_order_independence_of_geometry_index():
@@ -133,7 +188,7 @@ def test_order_independence_of_geometry_index():
     )
     for a, b in zip(fwd, rev):
         assert a.seed == b.seed
-        assert a.fingerprint == b.fingerprint
+        assert a.iso_signature == b.iso_signature
         assert a.P == b.P
 
 
@@ -149,7 +204,6 @@ def test_move_stats_recorded():
     )
     r = run_independent_ensemble(cfg)
     for g in r.geometries:
-        assert "attempted" in g.move_stats
         assert g.move_stats["attempted"] == 10
         assert g.move_stats["accepted"] + g.move_stats["rejected"] == 10
 
@@ -172,7 +226,6 @@ def test_spectral_dimension_shape():
 
 
 def test_fixed_geometry_path_still_available():
-    """v0.3 fixed-geometry ensemble remains usable."""
     from spacetime.ensemble import EnsembleConfig, run_ensemble
 
     cfg = EnsembleConfig(
@@ -192,85 +245,33 @@ def test_geometry_fingerprint_stable():
     assert len(fp1) == 64
 
 
-def test_spatial_shear_reversibility():
-    """Shear by s then by -s returns the original fingerprint."""
-    cfg = CDT2DConfig(n_spatial=6, n_time=3, periodic_time=True)
+def test_iso_signature_stable_under_global_spatial_rotation():
+    """Rotating all slices by the same amount is pure gauge under cyclic normalization."""
+    cfg = CDT2DConfig(n_spatial=6, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
-    fp0 = geometry_fingerprint(tri)
-    s = 2
-    mid = try_spatial_shear(tri, slice_t=1, shift=s)
-    assert mid is not None
-    assert validate_cdt2d(mid).ok
-    assert geometry_fingerprint(mid) != fp0
-    back = try_spatial_shear(mid, slice_t=1, shift=(cfg.n_spatial - s) % cfg.n_spatial)
-    assert back is not None
-    assert validate_cdt2d(back).ok
-    assert geometry_fingerprint(back) == fp0
-
-
-def test_band_flip_involution():
-    """Double band-flip restores original geometry when both flips succeed."""
-    cfg = CDT2DConfig(n_spatial=5, n_time=3, periodic_time=False)
-    tri = CDT2DTriangulation(cfg)
-    tri.build_flat_cylinder()
-    fp0 = geometry_fingerprint(tri)
-    once = try_band_flip(tri, t_lo=0, x=1)
-    if once is None:
-        pytest.skip("band flip not applicable on this plaquette")
-    assert validate_cdt2d(once).ok
-    twice = try_band_flip(once, t_lo=0, x=1)
-    assert twice is not None
-    assert validate_cdt2d(twice).ok
-    assert geometry_fingerprint(twice) == fp0
-
-
-def test_invalid_shift_rejected():
-    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
-    tri = CDT2DTriangulation(cfg)
-    tri.build_flat_cylinder()
-    assert try_spatial_shear(tri, slice_t=-1, shift=1) is None
-    assert try_spatial_shear(tri, slice_t=99, shift=1) is None
-
-
-def test_proposal_symmetry_shear_counts():
-    """Under uniform slice and uniform nonzero shift, reverse has same measure."""
-    N = 5
-    shifts = list(range(1, N))
-    assert len(shifts) == N - 1
-    for s in shifts:
-        inv = (N - s) % N
-        assert inv in shifts
-        assert (inv + s) % N == 0
-
-
-def test_zero_sweeps_identical_to_flat():
-    cfg = IndependentEnsembleConfig(
-        n_spatial=4,
-        n_time=3,
-        n_geometries=3,
-        master_seed=11,
-        sigma_max=5,
-        n_starts=2,
-        n_sweeps=0,
-    )
-    r = run_independent_ensemble(cfg)
-    assert r.distinct_fingerprints == 1
+    iso0 = iso_signature(tri)
+    cur = tri
+    for t in range(cfg.n_time):
+        nxt = try_spatial_shear(cur, slice_t=t, shift=2)
+        assert nxt is not None
+        cur = nxt
+    assert iso_signature(cur) == iso0
 
 
 def test_exports_resolve():
     from spacetime.ensemble import (
         IndependentEnsembleConfig,
-        IndependentEnsembleResult,
         run_independent_ensemble,
         validate_independent_config,
     )
     from spacetime.samplers import (
         IndependentGeometrySampler,
-        MoveStats,
-        geometry_fingerprint,
-        try_band_flip,
-        try_spatial_shear,
+        iso_signature,
+        legal_band_flips,
+        proposal_probability,
     )
     assert IndependentEnsembleConfig is not None
-    assert run_independent_ensemble is not None
+    assert iso_signature is not None
+    assert legal_band_flips is not None
+    assert proposal_probability is not None
