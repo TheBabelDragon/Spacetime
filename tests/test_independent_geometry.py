@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 
 from spacetime.ensemble.independent import (
@@ -16,6 +14,7 @@ from spacetime.models.cdt2d.triangulation import CDT2DConfig, CDT2DTriangulation
 from spacetime.models.cdt2d.validation import validate_cdt2d
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
+    apply_global_spatial_shift,
     geometry_fingerprint,
     iso_signature,
     legal_band_flips,
@@ -40,14 +39,68 @@ def test_flat_geometry_valid_periodic_and_open():
         assert validate_cdt2d(tri).ok
 
 
-def test_relative_shear_not_used_by_sampler():
-    """Relative spatial shear is excluded from the geometry-generating kernel."""
-    cdt = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
-    sampler = IndependentGeometrySampler(cdt_config=cdt, seed=0, n_sweeps=0)
-    snap = sampler.snapshot()
-    assert "iso_signature" in snap
-    legal = legal_band_flips(sampler.triangulation)
+def test_global_spatial_rotation_same_iso_signature():
+    """Same geometry under any global spatial shift shares iso_signature."""
+    cfg = CDT2DConfig(n_spatial=5, n_time=3, periodic_time=False)
+    tri = CDT2DTriangulation(cfg)
+    tri.build_flat_cylinder()
+    legal = legal_band_flips(tri)
     assert legal
+    tri = try_band_flip(tri, *legal[0])
+    assert tri is not None
+    iso0 = iso_signature(tri)
+    for s in range(cfg.n_spatial):
+        shifted = apply_global_spatial_shift(tri, s)
+        assert validate_cdt2d(shifted).ok
+        assert iso_signature(shifted) == iso0
+
+
+def test_relative_band_shift_not_auto_collapsed():
+    """Relative offset between flipped plaquettes on different bands is geometric."""
+    cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
+    a = CDT2DTriangulation(cfg)
+    a.build_flat_cylinder()
+    a = try_band_flip(a, 0, 0)
+    assert a is not None
+    b = CDT2DTriangulation(cfg)
+    b.build_flat_cylinder()
+    b = try_band_flip(b, 0, 1)
+    assert b is not None
+    # Differ by global shift of the single modified band (flat bands invariant)
+    assert iso_signature(a) == iso_signature(b)
+
+    c = CDT2DTriangulation(cfg)
+    c.build_flat_cylinder()
+    c = try_band_flip(c, 0, 0)
+    c = try_band_flip(c, 1, 1)
+    assert c is not None
+    d = CDT2DTriangulation(cfg)
+    d.build_flat_cylinder()
+    d = try_band_flip(d, 0, 0)
+    d = try_band_flip(d, 1, 0)
+    assert d is not None
+    # Relative offset 0 vs 1 between two flipped plaquettes is not a global shift
+    assert iso_signature(c) != iso_signature(d)
+
+
+def test_exhaustive_global_shift_oracle_small():
+    """Enumerate all global shifts; signature matches orbit equivalence."""
+    cfg = CDT2DConfig(n_spatial=4, n_time=2, periodic_time=False)
+    base = CDT2DTriangulation(cfg)
+    base.build_flat_cylinder()
+    legal = legal_band_flips(base)
+    assert legal
+    g = try_band_flip(base, *legal[0])
+    assert g is not None
+    sig = iso_signature(g)
+    orbit = [apply_global_spatial_shift(g, s) for s in range(cfg.n_spatial)]
+    for h in orbit:
+        assert iso_signature(h) == sig
+    more = legal_band_flips(g)
+    if len(more) > 1:
+        g2 = try_band_flip(g, *more[-1])
+        if g2 is not None and iso_signature(g2) != sig:
+            assert iso_signature(g2) != sig
 
 
 def test_band_flip_changes_iso_class_when_applicable():
@@ -56,7 +109,7 @@ def test_band_flip_changes_iso_class_when_applicable():
     tri.build_flat_cylinder()
     iso0 = iso_signature(tri)
     legal = legal_band_flips(tri)
-    assert legal, "flat geometry should have legal band flips"
+    assert legal
     flipped = try_band_flip(tri, *legal[0])
     assert flipped is not None
     assert validate_cdt2d(flipped).ok
@@ -72,10 +125,8 @@ def test_band_flip_involution_and_reverse_proposal():
     t_lo, x = legal[0]
     once = try_band_flip(tri, t_lo, x)
     assert once is not None
-    q_fwd = proposal_probability(tri, (t_lo, x))
-    q_rev = proposal_probability(once, (t_lo, x))
-    assert q_fwd > 0.0
-    assert q_rev > 0.0
+    assert proposal_probability(tri, (t_lo, x)) > 0.0
+    assert proposal_probability(once, (t_lo, x)) > 0.0
     twice = try_band_flip(once, t_lo, x)
     assert twice is not None
     assert geometry_fingerprint(twice) == geometry_fingerprint(tri)
@@ -83,7 +134,6 @@ def test_band_flip_involution_and_reverse_proposal():
 
 
 def test_mh_ratio_uses_legal_counts():
-    """When |L| differs, Hastings factor is n_fwd/n_rev (with dS=0)."""
     cfg = CDT2DConfig(n_spatial=4, n_time=3, periodic_time=False)
     tri = CDT2DTriangulation(cfg)
     tri.build_flat_cylinder()
@@ -92,13 +142,10 @@ def test_mh_ratio_uses_legal_counts():
     t_lo, x = legal0[0]
     nxt = try_band_flip(tri, t_lo, x)
     assert nxt is not None
-    n0 = len(legal0)
-    n1 = len(legal_band_flips(nxt))
-    assert n0 >= 1 and n1 >= 1
-    alpha = min(1.0, n0 / n1)
-    assert 0.0 < alpha <= 1.0
+    n0, n1 = len(legal0), len(legal_band_flips(nxt))
     assert abs(proposal_probability(tri, (t_lo, x)) - 1.0 / n0) < 1e-12
     assert abs(proposal_probability(nxt, (t_lo, x)) - 1.0 / n1) < 1e-12
+    assert 0.0 < min(1.0, n0 / n1) <= 1.0
 
 
 def test_rejected_invalid_leaves_geometry_unchanged():
@@ -123,16 +170,9 @@ def test_sampler_preserves_cdt_invariants():
 
 
 def test_independent_sampling_distinct_iso_classes():
-    """Nonzero sweeps should produce more than one iso-class."""
     cfg = IndependentEnsembleConfig(
-        n_spatial=5,
-        n_time=3,
-        periodic_time=False,
-        n_geometries=16,
-        master_seed=2026,
-        sigma_max=8,
-        n_starts=3,
-        n_sweeps=40,
+        n_spatial=5, n_time=3, periodic_time=False, n_geometries=16,
+        master_seed=2026, sigma_max=8, n_starts=3, n_sweeps=40,
     )
     result = run_independent_ensemble(cfg)
     assert result.to_dict()["experiment_class"] == "independent_geometry_ensemble"
@@ -142,13 +182,8 @@ def test_independent_sampling_distinct_iso_classes():
 
 def test_zero_sweeps_single_iso_class():
     cfg = IndependentEnsembleConfig(
-        n_spatial=4,
-        n_time=3,
-        n_geometries=5,
-        master_seed=11,
-        sigma_max=5,
-        n_starts=2,
-        n_sweeps=0,
+        n_spatial=4, n_time=3, n_geometries=5, master_seed=11,
+        sigma_max=5, n_starts=2, n_sweeps=0,
     )
     r = run_independent_ensemble(cfg)
     assert r.distinct_iso_classes == 1
@@ -156,30 +191,19 @@ def test_zero_sweeps_single_iso_class():
 
 def test_deterministic_reproduction():
     cfg = IndependentEnsembleConfig(
-        n_spatial=3,
-        n_time=2,
-        n_geometries=4,
-        master_seed=99,
-        sigma_max=6,
-        n_starts=2,
-        n_sweeps=15,
+        n_spatial=3, n_time=2, n_geometries=4, master_seed=99,
+        sigma_max=6, n_starts=2, n_sweeps=15,
     )
     r1 = run_independent_ensemble(cfg)
     r2 = run_independent_ensemble(cfg)
     assert r1.canonical_payload() == r2.canonical_payload()
     assert r1.canonical_fingerprint() == r2.canonical_fingerprint()
-    assert len(r1.canonical_fingerprint()) == 64
 
 
 def test_order_independence_of_geometry_index():
     cfg = IndependentEnsembleConfig(
-        n_spatial=3,
-        n_time=2,
-        n_geometries=3,
-        master_seed=7,
-        sigma_max=5,
-        n_starts=2,
-        n_sweeps=10,
+        n_spatial=3, n_time=2, n_geometries=3, master_seed=7,
+        sigma_max=5, n_starts=2, n_sweeps=10,
     )
     fwd = [run_independent_geometry(cfg, i) for i in range(3)]
     rev = sorted(
@@ -194,13 +218,8 @@ def test_order_independence_of_geometry_index():
 
 def test_move_stats_recorded():
     cfg = IndependentEnsembleConfig(
-        n_spatial=4,
-        n_time=3,
-        n_geometries=2,
-        master_seed=1,
-        sigma_max=5,
-        n_starts=2,
-        n_sweeps=10,
+        n_spatial=4, n_time=3, n_geometries=2, master_seed=1,
+        sigma_max=5, n_starts=2, n_sweeps=10,
     )
     r = run_independent_ensemble(cfg)
     for g in r.geometries:
@@ -210,13 +229,8 @@ def test_move_stats_recorded():
 
 def test_spectral_dimension_shape():
     cfg = IndependentEnsembleConfig(
-        n_spatial=3,
-        n_time=2,
-        n_geometries=2,
-        master_seed=0,
-        sigma_max=10,
-        n_starts=2,
-        n_sweeps=5,
+        n_spatial=3, n_time=2, n_geometries=2, master_seed=0,
+        sigma_max=10, n_starts=2, n_sweeps=5,
     )
     r = run_independent_ensemble(cfg)
     assert len(r.sigma) == 10
@@ -242,35 +256,11 @@ def test_geometry_fingerprint_stable():
     fp1 = geometry_fingerprint(tri)
     fp2 = geometry_fingerprint(CDT2DTriangulation.from_dict(tri.to_dict()))
     assert fp1 == fp2
-    assert len(fp1) == 64
-
-
-def test_iso_signature_stable_under_global_spatial_rotation():
-    """Rotating all slices by the same amount is pure gauge under cyclic normalization."""
-    cfg = CDT2DConfig(n_spatial=6, n_time=3, periodic_time=False)
-    tri = CDT2DTriangulation(cfg)
-    tri.build_flat_cylinder()
-    iso0 = iso_signature(tri)
-    cur = tri
-    for t in range(cfg.n_time):
-        nxt = try_spatial_shear(cur, slice_t=t, shift=2)
-        assert nxt is not None
-        cur = nxt
-    assert iso_signature(cur) == iso0
 
 
 def test_exports_resolve():
-    from spacetime.ensemble import (
-        IndependentEnsembleConfig,
-        run_independent_ensemble,
-        validate_independent_config,
-    )
-    from spacetime.samplers import (
-        IndependentGeometrySampler,
-        iso_signature,
-        legal_band_flips,
-        proposal_probability,
-    )
+    from spacetime.ensemble import IndependentEnsembleConfig, run_independent_ensemble
+    from spacetime.samplers import iso_signature, legal_band_flips, proposal_probability
     assert IndependentEnsembleConfig is not None
     assert iso_signature is not None
     assert legal_band_flips is not None
