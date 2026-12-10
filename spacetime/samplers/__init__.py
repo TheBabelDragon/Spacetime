@@ -4,6 +4,7 @@ from spacetime.samplers.cdt2d_mc import CDT2DSampler, SamplerConfig, SamplerStat
 from spacetime.samplers.geometry_moves import (
     IndependentGeometrySampler,
     MoveStats,
+    apply_global_spatial_shift,
     geometry_fingerprint,
     iso_signature,
     legal_band_flips,
@@ -18,6 +19,7 @@ __all__ = [
     "SamplerStats",
     "IndependentGeometrySampler",
     "MoveStats",
+    "apply_global_spatial_shift",
     "geometry_fingerprint",
     "iso_signature",
     "legal_band_flips",

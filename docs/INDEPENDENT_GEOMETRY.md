@@ -7,62 +7,44 @@ Authoritative path: **Python** (`spacetime.ensemble.independent`, `spacetime.sam
 | Class | Geometry | Variability |
 |-------|----------|-------------|
 | `fixed_geometry_sampling_ensemble` (v0.3) | Identical flat cylinder/torus | Diffusion start-vertex sampling only |
-| `independent_geometry_ensemble` (v0.4) | Band-flip Markov evolution | Connectivity may differ by **isomorphism class** |
+| `independent_geometry_ensemble` (v0.4) | Band-flip Markov evolution | Connectivity by **isomorphism class** under the group below |
 
 ## Geometry-generating move
 
-Only the **band-local (2,2) edge flip** is used to generate geometry:
-
-- Within a time-gap, rewire a spatial plaquette between flat and crossed diagonal pairings when both remain valid CDT triangles of type (1,2)/(2,1).
-- Preserves causal foliation, spatial S¹ topology, triangle count N₂, and CDT validation.
-
-### Spatial shear is not a geometry-generating move
-
-Cyclically relabeling vertices within a single time slice is retained only as a diagnostic. It is **not** proposed by `IndependentGeometrySampler`. Diversity claims use isomorphism classes from the band-flip orbit, not label fingerprints.
+Only the **band-local (2,2) edge flip** is used. Spatial shear is diagnostic only.
 
 ## Proposal probabilities and Metropolis–Hastings
 
-Let L(g) be the set of legal flip addresses at configuration g.
+Let L(g) be the set of legal flip addresses at g. Pick a ∈ L(g) uniformly.
 
-1. If L(g) is empty, the proposal is invalid (counted, rejected).
-2. Otherwise pick a ∈ L(g) uniformly and set g' = flip(g, a).
+q(g→g') = 1/|L(g)|,  α = min(1, exp(-(S(g')-S(g))) · |L(g)|/|L(g')|).
 
-Then q(g→g') = 1/|L(g)|. The reverse uses the same address (involution), so q(g'→g) = 1/|L(g')|.
+Action: `regge_action_2d`, S = κ₀ χ + κ₂ N₂ (default κ₀=0, κ₂=1). Flips preserve N₂, so ΔS=0 by default.
 
-Acceptance:
+## Allowed isomorphisms and `iso_signature`
 
-α = min(1, exp(-(S(g')-S(g))) · |L(g)| / |L(g')|).
+Explicit group used for canonicalization:
 
-### Action
+1. Preserve causal foliation (time index of every vertex fixed).
+2. Apply the **same** cyclic spatial shift to every time slice.
+3. Optionally apply a global spatial reflection to every slice.
+4. If `periodic_time`, cyclic permutation of the band sequence (time rotation of the torus).
 
-Implemented action is `regge_action_2d`:
+**Not** isomorphisms: independent (slice-dependent) spatial shifts — these change inter-slice incidence.
 
-S = κ₀ χ + κ₂ N₂
+Algorithm: form coordinate band plaquette codes; minimize lexicographically over all global shifts and the reflection of those shifts (and time rotations when periodic). Relative inter-band alignment is preserved because every band receives the same spatial shift.
 
-with default ActionParameters (κ₀=0, κ₂=1). Band flips preserve N₂ and topology, so ΔS=0 by default and α = min(1, |L(g)|/|L(g')|).
-
-## Isomorphism signature scope
-
-`iso_signature` canonicalizes each time-gap band by cyclic spatial rotation of its flat/crossed plaquette code, and (if periodic in time) the sequence of bands. It is the correct diversity measure for geometries in the **band-flip orbit** of the flat cylinder/torus.
+This is a verified canonical form for this restricted CDT representation under the group above — not a general abstract simplicial-complex isomorphism test.
 
 ## Diversity metrics
 
 | Metric | Meaning |
 |--------|---------|
-| `distinct_fingerprints` | Label-dependent serialization hashes (may count gauge copies) |
-| `distinct_iso_classes` | Distinct `iso_signature` values (combinatorial / connectivity) |
-
-Claims about “distinct geometries” refer to **isomorphism classes**, not raw fingerprints.
-
-## Reproducibility
-
-- Deterministic seeds (`master_seed` → per-geometry Mulberry32 streams, same derivation as v0.3).
-- Canonical ensemble payload + SHA-256 fingerprint.
-- Per-geometry label fingerprint and iso-signature.
+| `distinct_fingerprints` | Label-dependent serialization hashes |
+| `distinct_iso_classes` | Distinct `iso_signature` values under the allowed group |
 
 ## Non-claims
 
-- No continuum-limit statement.
-- No equilibrium claim; no statistical independence without autocorrelation / ESS diagnostics.
+- No continuum limit; no equilibrium; no statistical independence without diagnostics.
 - Label diversity is not combinatorial diversity.
-- Python remains the authoritative engine for published claims.
+- Python is the authoritative engine for published claims.
